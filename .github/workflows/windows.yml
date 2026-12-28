@@ -116,16 +116,39 @@ jobs:
           if (git status --porcelain) { throw "The updater changed the checkout" }
           .\Rollsend.exe -help
 
-      - name: Update an existing installation and launch it
-        shell: cmd
+      - name: Update an existing installation, launch on loopback and select a folder
         run: |
-          set "PATH=%SystemRoot%\System32;%SystemRoot%"
-          call "Rollsend checkout\Update-and-Run.bat"
-
-      - name: Confirm Rollsend started in the clone
-        run: |
-          $exe = (Resolve-Path 'Rollsend checkout\Rollsend.exe').Path
-          Start-Sleep -Seconds 3
-          $receiver = Get-Process -Name Rollsend -ErrorAction Stop | Where-Object Path -eq $exe
-          if (!$receiver) { throw "Rollsend did not start in the cloned folder" }
-          $receiver | Stop-Process
+          $clone = (Resolve-Path 'Rollsend checkout').Path
+          $exe = Join-Path $clone 'Rollsend.exe'
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $stdout = Join-Path $env:RUNNER_TEMP 'receiver.txt'
+          $stderr = Join-Path $env:RUNNER_TEMP 'errors.txt'
+          $process = Start-Process -FilePath $env:ComSpec -ArgumentList '/d /c Update-and-Run.bat --local' `
+            -WorkingDirectory $clone -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+          try {
+            for ($i = 0; $i -lt 90; $i++) {
+              Start-Sleep -Seconds 1
+              if ($process.HasExited) { throw "Updater exited early with code $($process.ExitCode)" }
+              if ((Get-Content $stdout -Raw) -match 'http://127\.0\.0\.1:\d+/[a-zA-Z0-9_-]+') {
+                $address = $Matches[0]
+                break
+              }
+            }
+            if (!$address) { throw "No pairing page address" }
+            $receiver = Get-Process -Name Rollsend -ErrorAction Stop | Where-Object Path -eq $exe
+            if (!$receiver) { throw "Rollsend did not start in the cloned folder" }
+            $page = Invoke-WebRequest $address
+            if ($page.Content -notmatch 'Choose folder') { throw "No Windows picker" }
+            $folder = (New-Item -Type Directory -Path "$env:RUNNER_TEMP\Phone Backup").FullName
+            Invoke-WebRequest "$address/folder" -Method Post -Body @{folder=$folder} | Out-Null
+            if (!(Test-Path "$folder\.rollsend") -or !(Invoke-WebRequest $address).Content.Contains($folder)) {
+              throw "Save folder did not change"
+            }
+          } catch {
+            Get-Content $stderr
+            Get-Content $stdout | Where-Object { $_ -notmatch 'http://' }
+            throw
+          } finally {
+            Get-Process -Name Rollsend -ErrorAction SilentlyContinue | Where-Object Path -eq $exe | Stop-Process
+            if (!$process.HasExited) { $process.Kill() }
+          }
