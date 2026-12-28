@@ -1,0 +1,33 @@
+name: Check Windows updater
+
+on:
+  workflow_run:
+    workflows: [Build Windows]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  check:
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Download the latest successful build with the batch file
+        shell: cmd
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: call Update-and-Run.bat --download-only
+
+      - name: Check the installed files and executable
+        run: |
+          Set-Location "$env:LOCALAPPDATA\Rollsend"
+          Get-Item Rollsend.exe, NOTICE.txt, START-HERE.txt -ErrorAction Stop
+          .\Rollsend.exe -help

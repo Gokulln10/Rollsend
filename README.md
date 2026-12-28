@@ -2,6 +2,14 @@
 
 Copy photos and videos from a phone browser to a Windows PC over a trusted home network. No account or phone installation is needed.
 
+## One-click Windows updates
+
+On your Windows PC, run `git pull --ff-only` once in your existing Rollsend checkout to get [Update-and-Run.bat](Update-and-Run.bat). Install GitHub CLI with `winget install --id GitHub.cli -e`, then open a new PowerShell window and run `gh auth login --hostname github.com`. Use an account that can read this repository's Actions artifacts.
+
+Close the previous Rollsend console and double-click **Update-and-Run.bat**. It downloads the latest successful Build Windows artifact on `main` to `%LOCALAPPDATA%\Rollsend` and launches it. A newer build still running or failing leaves the last successful build selected. No Go installation or source rebuild is needed. The script leaves your checkout alone. Pull again only to update the script or source files.
+
+Updating requires internet access. For offline use, open `%LOCALAPPDATA%\Rollsend\Rollsend.exe` directly. Run `.\Update-and-Run.bat --download-only` to install without launching.
+
 ## Download a Windows build
 
 Every push runs the Windows tests and builds the x64 executable. Sign in to GitHub, open [Build Windows](https://github.com/Gokulln10/Rollsend/actions/workflows/windows.yml), select a successful run for your branch and download **Rollsend-Windows-x64** under **Artifacts**. Extract the ZIP before running the app. You can also select **Run workflow** to rebuild without a push.
