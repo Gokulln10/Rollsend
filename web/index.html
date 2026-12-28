@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rollsend</title><link rel="stylesheet" href="style.css">
+<script defer src="sha256.min.js"></script><script defer src="app.js"></script>
+</head><body><main>
+<header><strong>Rollsend</strong><span id="connection">Pairing…</span></header>
+<h1>Send to your PC</h1>
+<p>Choose photos and videos from your library. Keep this page open and your screen awake.</p>
+<section>
+<svg width="66" height="66" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="54" height="36" rx="5"/><path d="M23 55h18M32 46v9M32 37V19m-8 8 8-8 8 8"/></svg>
+<h2 id="summary">Ready when you are</h2>
+<div id="detail">Identical files will be skipped.</div>
+<input hidden type="file" multiple accept="image/*,video/*" id="files">
+<button disabled id="choose">Select photos &amp; videos</button>
+<div id="transfer" hidden>
+<progress max="1" value="0" id="bar"></progress>
+<div id="counts" aria-live="polite"></div>
+<button id="start">Start transfer</button>
+</div>
+</section>
+<p id="notice" role="status"></p>
+<details id="errors" hidden><summary>Files to retry</summary><ul id="list"></ul></details>
+<footer><b>Interrupted?</b> Scan the latest QR code and select the same files again. Your PC remembers where you left off.</footer>
+</main></body></html>

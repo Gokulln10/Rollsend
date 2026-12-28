@@ -1,0 +1,46 @@
+# Rollsend for Windows x64
+
+Copy photos and videos from a phone browser to a Windows PC over a trusted home network. No account or phone installation is needed.
+
+## First transfer
+
+1. Extract the ZIP on the PC. Run Rollsend.exe. This is an unsigned development build. Windows may display a warning. Only allow network access on private networks.
+2. Leave the console running. The pairing page opens in the default PC browser. If it doesn't, copy the local address printed in the console into that browser.
+3. Connect the phone to the same home network. The PC can use Ethernet. Scan the QR code with your phone camera. If several codes appear, pick the one matching your PC's Wi-Fi or Ethernet IPv4 address. You can check this with ipconfig.
+4. Tap **Select photos & videos**, choose a small test batch, then tap **Start transfer**. Keep the browser in front, the phone unlocked and the PC awake. Check that a photo and a video open on the PC before sending a large batch.
+5. Find files in %USERPROFILE%\Pictures\Rollsend. Paste that path into File Explorer. The console lists saved names. Close the console or press Ctrl+C to stop accepting uploads and invalidate the QR link.
+
+## Large transfers and recovery
+
+- Work in batches that your phone's media picker handles comfortably. This is a manual transfer tool. It cannot enumerate your entire library, run dependable background backups or confirm every library item was selected.
+- The browser reads each file once to calculate SHA-256, then sends any missing bytes in 4 MiB pieces. Large videos may take time to check. Files are processed one at a time. Pause takes effect between operations.
+- After a network interruption the phone retries automatically. Tap Resume if needed. After closing the tab or restarting the PC receiver, scan again and reselect the same files. Keep the same destination. The phone rechecks each file and the PC returns the saved byte count.
+- Identical bytes previously saved through Rollsend are skipped, even if the sender changed the name. The PC checks the recorded copy again. If you move or rename files on the PC, they may be sent again. Different files sharing a name get numbered suffixes.
+- Leave the .rollsend subfolder in place. It holds unfinished uploads and the duplicate index. Abandoned partial uploads consume disk space. With Rollsend stopped, deleting a .part file discards that file's resume point.
+- Check available disk space before starting. Use a local NTFS folder. Rollsend uses hard links to publish verified files without overwriting others. Avoid synced folders if you want files to stay local.
+- Files match the bytes provided by the browser. A phone may convert formats, omit metadata or supply only part of a Live Photo. Cloud-only items may need downloading on the phone. Keep originals until you independently verify your backup.
+
+## Connection and privacy
+
+Transfers use unencrypted HTTP. Use only a trusted private LAN. Anyone with the current pairing link can upload and consume disk space. The receiver listens on private IPv4 interfaces including private VPN adapters. Do not forward the port. Uploaded files are not served by the web app.
+
+If pairing fails, check the private Windows Firewall rule, Wi-Fi client isolation, guest networks and VPNs. Restart after changing networks. To see startup errors, open PowerShell in the extracted folder and run .\Rollsend.exe.
+
+For a different folder or port, start from PowerShell with
+
+    .\Rollsend.exe -folder "D:\Phone Backup" -port 8081
+
+## Development
+
+Go 1.27.5, vendored QR encoder and embedded js-sha256 0.11.1. No network dependencies at runtime.
+
+    go test ./...
+    go vet ./...
+    GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o dist/Rollsend.exe .
+
+The browser integration test uses Node, locally installed Chrome and synthetic files on loopback. From a Mac shell run
+
+    mkdir -p .build
+    go build -o .build/rollsend .
+    npm install --prefix .build --ignore-scripts playwright-core jsqr pngjs
+    NODE_PATH="$PWD/.build/node_modules" node tests/browser.cjs

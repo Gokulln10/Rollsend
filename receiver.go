@@ -1,0 +1,200 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const chunk = 4 << 20
+
+var digest = regexp.MustCompile("^[a-f0-9]{64}$")
+var forbidden = regexp.MustCompile("[[:cntrl:]<>:\"/\\\\|?*]")
+var format = regexp.MustCompile("(?i)^[.](jpe?g|jfif|png|gif|webp|avif|heic|heif|tiff?|bmp|dng|raw|arw|cr[23]|nef|orf|raf|rw2|mov|mp4|m4v|avi|webm|mkv|3gp|3g2|mpg|mpeg|mts|m2ts|aae)$")
+
+type receiver struct {
+	folder, state, token string
+	mu                   sync.Mutex
+}
+type media struct {
+	Name, Hash string
+	Size       int64
+}
+type reply struct {
+	Offset int64
+	Status string
+	Name   string
+}
+
+func safe(name string) bool {
+	return len(name) <= 180 && filepath.IsLocal(name) && filepath.Base(name) == name && !forbidden.MatchString(name) && format.MatchString(filepath.Ext(name)) && !strings.HasPrefix(name, ".")
+}
+func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
+	fail := func(code int, msg string) { http.Error(w, msg, code) }
+	if r.Header.Get("Authorization") != "Bearer "+s.token {
+		fail(401, "Scan the current QR code to reconnect.")
+		return
+	}
+	if r.URL.Path == "/api/pair" {
+		w.WriteHeader(204)
+		return
+	}
+	var m media
+	var data []byte
+	var offset int64
+	if r.URL.Path == "/api/check" {
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&m) != nil || !safe(m.Name) {
+			fail(400, "Unsupported file type or filename. Try a shorter, Windows-compatible name.")
+			return
+		}
+	} else {
+		q := r.URL.Query()
+		m.Hash = q.Get("hash")
+		var err error
+		m.Size, err = strconv.ParseInt(q.Get("size"), 10, 64)
+		if err != nil {
+			fail(400, "Invalid size")
+			return
+		}
+		offset, err = strconv.ParseInt(q.Get("offset"), 10, 64)
+		if err != nil || offset < 0 || offset >= m.Size {
+			fail(400, "Invalid offset")
+			return
+		}
+		data, err = io.ReadAll(http.MaxBytesReader(w, r.Body, chunk))
+		if err != nil || int64(len(data)) != min(chunk, m.Size-offset) {
+			fail(400, "Incomplete chunk")
+			return
+		}
+	}
+	if !digest.MatchString(m.Hash) || m.Size <= 0 || m.Size > 1<<40 {
+		fail(400, "Invalid hash or file size")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	part := filepath.Join(s.state, fmt.Sprintf("%s-%d.part", m.Hash, m.Size))
+	var out reply
+	var err error
+	if data == nil {
+		out, err = s.check(m, part)
+	} else {
+		f, e := os.OpenFile(part, os.O_WRONLY|os.O_CREATE, 0600)
+		if e != nil {
+			err = e
+		} else {
+			info, e := f.Stat()
+			if e == nil && info.Size() != offset {
+				f.Close()
+				fail(409, "Resume position changed")
+				return
+			}
+			if e == nil {
+				_, e = f.WriteAt(data, offset)
+			}
+			if e == nil {
+				e = f.Sync()
+			}
+			err = f.Close()
+			if e != nil {
+				err = e
+			}
+			out = reply{offset + int64(len(data)), "upload", ""}
+		}
+	}
+	if err != nil {
+		fmt.Println(err)
+		fail(507, "Check free space and folder permissions on the PC.")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(out)
+}
+
+func matches(path string, m media) (bool, error) {
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	return n == m.Size && fmt.Sprintf("%x", h.Sum(nil)) == m.Hash, err
+}
+
+func (s *receiver) check(m media, part string) (reply, error) {
+	var empty reply
+	index := filepath.Join(s.state, m.Hash+".name")
+	name, err := os.ReadFile(index)
+	if err != nil && !os.IsNotExist(err) {
+		return empty, err
+	}
+	if safe(string(name)) {
+		ok, e := matches(filepath.Join(s.folder, string(name)), m)
+		if e != nil {
+			return empty, e
+		}
+		if ok {
+			os.Remove(part)
+			return reply{m.Size, "duplicate", string(name)}, nil
+		}
+	}
+	info, err := os.Stat(part)
+	if os.IsNotExist(err) {
+		return reply{0, "upload", ""}, nil
+	}
+	if err != nil {
+		return empty, err
+	}
+	if info.Size() < m.Size {
+		return reply{info.Size(), "upload", ""}, nil
+	}
+	ok, err := matches(part, m)
+	if err != nil {
+		return empty, err
+	}
+	if !ok {
+		return reply{0, "corrupt", ""}, os.Remove(part)
+	}
+	ext := filepath.Ext(m.Name)
+	for i := 0; ; i++ {
+		dest := m.Name
+		if i > 0 {
+			dest = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(m.Name, ext), i, ext)
+		}
+		path := filepath.Join(s.folder, dest)
+		// Create without replacing an existing file, even if another program writes it.
+		err = os.Link(part, path)
+		if os.IsExist(err) {
+			same, e := matches(path, m)
+			if e != nil {
+				return empty, e
+			}
+			if !same {
+				continue
+			}
+		} else if err != nil {
+			return empty, err
+		}
+		if err = os.WriteFile(index, []byte(dest), 0600); err != nil {
+			return empty, err
+		}
+		if err = os.Remove(part); err != nil {
+			return empty, err
+		}
+		fmt.Printf("%s  Saved %s (%d bytes)\n", time.Now().Format("15:04:05"), dest, m.Size)
+		return reply{m.Size, "saved", dest}, nil
+	}
+}
