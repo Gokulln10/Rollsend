@@ -22,8 +22,8 @@ var forbidden = regexp.MustCompile("[[:cntrl:]<>:\"/\\\\|?*]")
 var format = regexp.MustCompile("(?i)^[.](jpe?g|jfif|png|gif|webp|avif|heic|heif|tiff?|bmp|dng|raw|arw|cr[23]|nef|orf|raf|rw2|mov|mp4|m4v|avi|webm|mkv|3gp|3g2|mpg|mpeg|mts|m2ts|aae)$")
 
 type receiver struct {
-	folder, state, token string
-	mu                   sync.Mutex
+	folder, state, token, version string
+	mu                            sync.Mutex
 }
 type media struct {
 	Name, Hash string
@@ -45,7 +45,14 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/api/pair" {
-		w.WriteHeader(204)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.folder == "" {
+			fail(507, "Select a save folder on the PC first.")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(s.version)
 		return
 	}
 	var m media
@@ -82,6 +89,10 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.folder == "" || r.Header.Get("X-Rollsend-Destination") != s.version {
+		fail(412, "The PC save folder changed. Resume to send remaining files to the new folder.")
+		return
+	}
 	part := filepath.Join(s.state, fmt.Sprintf("%s-%d.part", m.Hash, m.Size))
 	var out reply
 	var err error

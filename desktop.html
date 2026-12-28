@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rollsend · Pair</title>
+<style>
+*{box-sizing:border-box}
+body{background:#102e30;color:#f7f6ee;text-align:center;font:16px/1.5 system-ui;margin:4vh auto;max-width:800px;padding:0 18px}
+h1{color:#bcf485;font-size:38px;margin:0 0 20px}
+h2{font-size:23px;margin:28px 0 4px}
+p{margin:6px 0 14px;color:#d5e2dc}
+form{background:#1c4143;border-radius:18px;padding:20px;max-width:690px;margin:auto;text-align:left}
+label{display:block;color:#bcf485;font-weight:700;margin-bottom:10px}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+input,button{border:0;border-radius:10px;padding:12px;font:inherit}
+input{flex:1 1 255px;min-width:0;color:#102e30}
+button{font-weight:650;background:#bcf485;color:#102e30;cursor:pointer}
+#browse{background:#d6e7e4}
+button:disabled{opacity:.5;cursor:default}
+#status{margin:10px 0 0;font-size:14px;overflow-wrap:anywhere}
+article{display:inline-block;max-width:100%;background:white;color:#102e30;padding:14px;margin:6px 0 14px;border-radius:22px}
+img{display:block;margin:auto;max-width:100%}
+small{display:block;overflow-wrap:anywhere}
+footer{font-size:14px;color:#bdd0cd}
+</style>
+</head>
+<body>
+<h1>Rollsend</h1>
+<form id="destination" method="post" action="{{.Key}}/folder">
+<label for="folder">Save photos and videos to</label>
+<div class="row">
+<input id="folder" name="folder" value="{{.Folder}}" required spellcheck="false" autocomplete="off">
+{{if .Windows}}<button id="browse" type="button">Choose folder…</button>{{end}}
+<button id="save" type="submit" disabled>Save</button>
+</div>
+<p role="status" id="status">{{if .Warning}}{{.Warning}}{{else}}This folder is active. Changing it pauses any transfer in progress.{{end}}</p>
+</form>
+{{if .Links}}
+<h2>Scan with your phone camera</h2>
+<p>Connect to the same trusted home network and keep the receiver running.</p>
+{{range $i,$url:=.Links}}<article><img width="260" src="{{$.Key}}/{{$i}}" alt="Pairing QR"><small>{{$url}}</small></article>{{end}}
+<footer>Anyone with the link can upload until you stop the receiver.<br>Transfers use unencrypted HTTP. Close the console to stop.</footer>
+{{end}}
+<script>
+const form = document.querySelector('form');
+const folder = document.querySelector('#folder');
+const save = document.querySelector('#save');
+const browse = document.querySelector('#browse');
+const notice = document.querySelector('#status');
+function changed() {
+  save.disabled = !folder.value;
+  notice.textContent = 'Click Save to use this folder. Existing files will stay where they are.';
+}
+folder.oninput = changed;
+async function request(path,body) {
+  const res = await fetch(location.pathname + path,{method:'POST',body});
+  const text = await res.text();
+  if (!res.ok) throw new Error(text);
+  return text;
+}
+if (browse) browse.onclick = async () => {
+  browse.disabled = true;
+  try {
+    const path = await request('/browse');
+    if (path) { folder.value = path; changed(); }
+  } catch (e) { notice.textContent = e.message; }
+  finally { browse.disabled = false; }
+};
+form.onsubmit = async event => {
+  event.preventDefault();
+  save.disabled = true;
+  try {
+    await request('/folder',new URLSearchParams({folder:folder.value}));
+    location.replace(location.pathname);
+  } catch(e) { notice.textContent = e.message; save.disabled = false; }
+};
+</script>
+</body>
+</html>

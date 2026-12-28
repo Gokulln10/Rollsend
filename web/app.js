@@ -2,8 +2,11 @@
 const el = id => document.getElementById(id);
 const choose = el('choose'), files = el('files'), start = el('start');
 const token = location.hash.slice(1);
+// A new QR code can open in the same tab with only the fragment changed.
+window.addEventListener('hashchange', () => location.reload());
 const chunkSize = 4 * 1024 * 1024;
 let queue = [], running = false, paused = false, saved = 0, skipped = 0, failures = [];
+let destination = '';
 const size = n => n >= 1e9 ? (n / 1e9).toFixed(2)+' GB' : (n / 1e6).toFixed(1)+' MB';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -12,7 +15,7 @@ async function post(path, body) {
   const timeout = setTimeout(() => controller.abort(), 180000);
   try {
     const res = await fetch('/api/'+path, {
-      method:'POST', headers:{Authorization:'Bearer '+token}, body, signal:controller.signal
+      method:'POST', headers:{Authorization:'Bearer '+token,'X-Rollsend-Destination':destination}, body, signal:controller.signal
     });
     if (!res.ok) throw Object.assign(new Error(await res.text()), {code:res.status});
     return res.status === 204 ? null : await res.json();
@@ -22,7 +25,7 @@ async function post(path, body) {
 async function pair() {
   try {
     if (!token) throw new Error();
-    await post('pair');
+    destination = await post('pair');
     el('connection').textContent = '● Paired';
     choose.disabled = false;
   } catch {
@@ -111,6 +114,13 @@ start.onclick = async () => {
   choose.hidden = true;
   el('notice').textContent = '';
   start.textContent = 'Pause';
+  // Pin the folder for this batch. A change requires an explicit resume.
+  try {
+    destination = await post('pair');
+  } catch (err) {
+    paused = true;
+    el('notice').textContent = err.code ? err.message : 'Check your Wi-Fi and resume.';
+  }
   while (queue.length && !paused) {
     const file = queue[0];
     el('summary').textContent = file.name;
@@ -119,7 +129,7 @@ start.onclick = async () => {
       if (!result) break;
       if (result === 'saved') saved++; else skipped++;
     } catch (err) {
-      if (!err.code && err.name === 'TypeError' || [401,507].includes(err.code) || err.name==='AbortError') {
+      if (!err.code && err.name === 'TypeError' || [401,412,507].includes(err.code) || err.name==='AbortError') {
         el('notice').textContent = err.code ? err.message : 'Connection lost. Check your Wi-Fi and resume.';
         break;
       }

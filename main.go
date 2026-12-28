@@ -6,8 +6,6 @@ import (
 	"encoding/base64"
 	"flag"
 	"fmt"
-
-	"html/template"
 	"io/fs"
 	"log"
 	"net"
@@ -17,8 +15,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
-
-	"github.com/skip2/go-qrcode"
 )
 
 //go:embed web/*
@@ -48,20 +44,44 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	folder := flag.String("folder", filepath.Join(home, "Pictures", "Rollsend"), "Destination on an NTFS disk")
+	folder := flag.String("folder", "", "Destination on an NTFS disk (overrides the saved folder)")
 	port := flag.Int("port", 8080, "Wi-Fi port")
 	loopback := flag.Bool("local", false, "Test only on this computer")
 	flag.Parse()
 	if *port < 1 || *port > 65535 {
 		log.Fatal("Invalid port")
 	}
-	dir, err := filepath.Abs(*folder)
+	s := receiver{token: token()}
+	config, err := os.UserConfigDir()
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := receiver{folder: dir, state: filepath.Join(dir, ".rollsend"), token: token()}
-	if err = os.MkdirAll(s.state, 0700); err != nil {
+	prefs := filepath.Join(config, "Rollsend", "destination.txt")
+	dir := *folder
+	create := true
+	if dir == "" {
+		dir = filepath.Join(home, "Pictures", "Rollsend")
+		if saved, e := os.ReadFile(prefs); e == nil {
+			dir = string(saved)
+			create = false
+		} else if !os.IsNotExist(e) {
+			log.Fatal(e)
+		}
+	}
+	dir, err = filepath.Abs(dir)
+	if err != nil {
 		log.Fatal(err)
+	}
+	if create {
+		err = os.MkdirAll(dir, 0700)
+	}
+	if err == nil {
+		err = s.setFolder(dir, "")
+	}
+	warning := ""
+	if err != nil {
+		log.Printf("Cannot use %s: %v", dir, err)
+		warning = "This folder is unavailable. Choose a writable folder on an NTFS drive to enable uploads."
 	}
 	hosts := []string{"127.0.0.1"}
 	if !*loopback {
@@ -96,36 +116,10 @@ func main() {
 		log.Fatal(err)
 	}
 	key := "/" + token()
-	desk := http.NewServeMux()
-	page := template.Must(template.New("desk").Parse(`<!doctype html><meta charset=utf-8><title>Rollsend · Pair</title>
- <style>body{background:#102e30;color:#f7f6ee;text-align:center;font:17px system-ui;margin:5vh auto;max-width:780px}h1{color:#bcf485;font-size:40px}article{display:inline-block;background:white;color:#102e30;padding:20px;margin:10px;border-radius:24px}img{display:block;margin:auto}small{display:block;overflow-wrap:anywhere}b{color:#bcf485}</style>
- <h1>Rollsend</h1><h2>Scan with your phone camera</h2>
- <p>Use the same trusted home network. Keep this window and the receiver running.</p>
- {{range $i,$url:=.Links}}<article><img width="260" src="{{$.Key}}/{{$i}}" alt="Pairing QR"><small>{{$url}}</small></article>{{end}}
- <p>Saving to <b>{{.Folder}}</b></p>
- <p>Anyone with the link can upload until you stop the receiver.<br>Transfers use unencrypted HTTP. Close the console to stop.</p>`))
-	desk.HandleFunc("GET "+key, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		page.Execute(w, struct {
-			Links       []string
-			Folder, Key string
-		}{urls, dir, key})
-	})
-	for i, url := range urls {
-		png, e := qrcode.Encode(url, qrcode.Medium, 520)
-		if e != nil {
-			log.Fatal(e)
-		}
-		desk.HandleFunc(fmt.Sprintf("GET %s/%d", key, i), func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "image/png")
-			w.Header().Set("Cache-Control", "no-store")
-			w.Write(png)
-		})
-	}
+	desk := s.desktop(key, urls, prefs, dir, warning)
 	go http.Serve(local, desk)
 	address := "http://" + local.Addr().String() + key
-	fmt.Printf("Rollsend | Open on this PC: %s\nSaving to %s\nPress Ctrl+C to stop.\n", address, dir)
+	fmt.Printf("Rollsend | Open on this PC: %s\nPress Ctrl+C to stop.\n", address)
 	if runtime.GOOS == "windows" {
 		exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", address).Start()
 	}

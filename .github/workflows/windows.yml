@@ -116,12 +116,15 @@ jobs:
           if (git status --porcelain) { throw "The updater changed the checkout" }
           .\Rollsend.exe -help
 
-      - name: Update an existing installation and check normal launch
+      - name: Update an existing installation and launch it
+        shell: cmd
+        run: |
+          set "PATH=%SystemRoot%\System32;%SystemRoot%"
+          call "Rollsend checkout\Update-and-Run.bat"
+
+      - name: Confirm Rollsend started in the clone
         run: |
           $exe = (Resolve-Path 'Rollsend checkout\Rollsend.exe').Path
-          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          $updater = Start-Process -FilePath $env:ComSpec -ArgumentList '/d /c call "Rollsend checkout\Update-and-Run.bat" <nul' -PassThru
-          if (!$updater.WaitForExit(120000) -or $updater.ExitCode -ne 0) { throw "Update failed" }
           Start-Sleep -Seconds 3
           $receiver = Get-Process -Name Rollsend -ErrorAction Stop | Where-Object Path -eq $exe
           if (!$receiver) { throw "Rollsend did not start in the cloned folder" }
