@@ -4,6 +4,8 @@ rem Install beside this script, even if the caller is in another directory.
 for %%I in ("%~dp0.") do set "app=%%~fI"
 set "stage=%app%\.rollsend-download-%RANDOM%-%RANDOM%"
 set "asset=https://github.com/Gokulln10/Rollsend/releases/latest/download/Rollsend-Windows-x64.zip"
+rem Let Windows PowerShell discover its own modules even when launched by PowerShell 7.
+set "PSModulePath="
 
 echo Downloading the latest public Rollsend release...
 mkdir "%stage%" || goto failed
