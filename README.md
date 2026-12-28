@@ -2,6 +2,10 @@
 
 Copy photos and videos from a phone browser to a Windows PC over a trusted home network. No account or phone installation is needed.
 
+## Download a Windows build
+
+Every push runs the Windows tests and builds the x64 executable. Sign in to GitHub, open [Build Windows](https://github.com/Gokulln10/Rollsend/actions/workflows/windows.yml), select a successful run for your branch and download **Rollsend-Windows-x64** under **Artifacts**. Extract the ZIP before running the app. You can also select **Run workflow** to rebuild without a push.
+
 ## First transfer
 
 1. Extract the ZIP on the PC. Run Rollsend.exe. This is an unsigned development build. Windows may display a warning. Only allow network access on private networks.

@@ -1,0 +1,48 @@
+name: Build Windows
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: '0'
+      GOARCH: amd64
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Check and test on Windows
+        run: |
+          go vet -mod=vendor ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -mod=vendor ./...
+
+      - name: Build Windows x64 executable
+        run: go build -mod=vendor -trimpath -ldflags="-s -w" -o dist/Rollsend.exe .
+
+      - name: Include instructions and licenses
+        run: |
+          Copy-Item README.md dist/START-HERE.txt
+          $goLicense = Join-Path (go env GOROOT) LICENSE
+          Get-Content -Path $goLicense, 'vendor/github.com/skip2/go-qrcode/LICENSE', 'SHA256-LICENSE.txt' | Set-Content dist/NOTICE.txt
+
+      - name: Upload Windows download
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Rollsend-Windows-x64
+          path: dist/
+          if-no-files-found: error
