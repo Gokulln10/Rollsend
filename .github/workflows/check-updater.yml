@@ -19,15 +19,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          path: Rollsend checkout
 
       - name: Download the latest successful build with the batch file
         shell: cmd
         env:
           GH_TOKEN: ${{ github.token }}
-        run: call Update-and-Run.bat --download-only
+        run: call "Rollsend checkout\Update-and-Run.bat" --download-only
 
-      - name: Check the installed files and executable
+      - name: Verify the build is beside the updater and leaves Git clean
         run: |
-          Set-Location "$env:LOCALAPPDATA\Rollsend"
+          Set-Location "Rollsend checkout"
           Get-Item Rollsend.exe, NOTICE.txt, START-HERE.txt -ErrorAction Stop
+          if (git status --porcelain) { throw "The updater left unignored files or changed tracked files." }
           .\Rollsend.exe -help

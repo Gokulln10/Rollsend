@@ -1,3 +1,7 @@
 .build/
 dist/
 .DS_Store
+/Rollsend.exe
+/NOTICE.txt
+/START-HERE.txt
+/.rollsend-download-*/

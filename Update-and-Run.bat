@@ -1,8 +1,9 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 set "repo=github.com/Gokulln10/Rollsend"
-set "app=%LOCALAPPDATA%\Rollsend"
-set "stage=%app%\download-%RANDOM%-%RANDOM%"
+rem Resolve the cloned folder even when started from a different directory.
+for %%I in ("%~dp0.") do set "app=%%~fI"
+set "stage=%app%\.rollsend-download-%RANDOM%-%RANDOM%"
 set "runId="
 set "GH_PROMPT_DISABLED=1"
 
@@ -46,7 +47,7 @@ move /y "%stage%\START-HERE.txt" "%app%\START-HERE.txt" >nul
 rmdir /s /q "%stage%"
 if /i "%~1"=="--download-only" exit /b 0
 
-echo Starting Rollsend...
+echo Starting "%app%\Rollsend.exe"...
 start "Rollsend" /D "%app%" "%app%\Rollsend.exe"
 if errorlevel 1 goto failed
 exit /b 0

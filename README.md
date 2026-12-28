@@ -6,9 +6,9 @@ Copy photos and videos from a phone browser to a Windows PC over a trusted home 
 
 On your Windows PC, run `git pull --ff-only` once in your existing Rollsend checkout to get [Update-and-Run.bat](Update-and-Run.bat). Install GitHub CLI with `winget install --id GitHub.cli -e`, then open a new PowerShell window and run `gh auth login --hostname github.com`. Use an account that can read this repository's Actions artifacts.
 
-Close the previous Rollsend console and double-click **Update-and-Run.bat**. It downloads the latest successful Build Windows artifact on `main` to `%LOCALAPPDATA%\Rollsend` and launches it. A newer build still running or failing leaves the last successful build selected. No Go installation or source rebuild is needed. The script leaves your checkout alone. Pull again only to update the script or source files.
+Close the previous Rollsend console and double-click **Update-and-Run.bat**. It downloads the latest successful Windows build on `main` and launches `Rollsend.exe` from the same folder as the batch file. For example, if you cloned into `D:\Projects\Rollsend`, the executable is `D:\Projects\Rollsend\Rollsend.exe`. Each update replaces the executable, `NOTICE.txt` and `START-HERE.txt` in that folder. Git ignores all three files.
 
-Updating requires internet access. For offline use, open `%LOCALAPPDATA%\Rollsend\Rollsend.exe` directly. Run `.\Update-and-Run.bat --download-only` to install without launching.
+Updating requires internet access. No Go installation is needed. Pull again only to update the script or source files. To run offline, double-click `Rollsend.exe` in the cloned folder. Run `.\Update-and-Run.bat --download-only` to update without launching.
 
 ## Download a Windows build
 
@@ -16,7 +16,7 @@ Every push runs the Windows tests and builds the x64 executable. Sign in to GitH
 
 ## First transfer
 
-1. Extract the ZIP on the PC. Run Rollsend.exe. This is an unsigned development build. Windows may display a warning. Only allow network access on private networks.
+1. Start the app with Update-and-Run.bat or extract the downloaded ZIP and run Rollsend.exe. This is an unsigned development build. Windows may display a warning. Only allow network access on private networks.
 2. Leave the console running. The pairing page opens in the default PC browser. If it doesn't, copy the local address printed in the console into that browser.
 3. Connect the phone to the same home network. The PC can use Ethernet. Scan the QR code with your phone camera. If several codes appear, pick the one matching your PC's Wi-Fi or Ethernet IPv4 address. You can check this with ipconfig.
 4. Tap **Select photos & videos**, choose a small test batch, then tap **Start transfer**. Keep the browser in front, the phone unlocked and the PC awake. Check that a photo and a video open on the PC before sending a large batch.
