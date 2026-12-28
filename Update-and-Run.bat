@@ -1,49 +1,35 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-set "repo=github.com/Gokulln10/Rollsend"
-rem Resolve the cloned folder even when started from a different directory.
+rem Install beside this script, even if the caller is in another directory.
 for %%I in ("%~dp0.") do set "app=%%~fI"
 set "stage=%app%\.rollsend-download-%RANDOM%-%RANDOM%"
-set "runId="
-set "GH_PROMPT_DISABLED=1"
+set "asset=https://github.com/Gokulln10/Rollsend/releases/latest/download/Rollsend-Windows-x64.zip"
 
-where gh.exe >nul 2>&1
-if errorlevel 1 (
-    echo Install GitHub CLI with: winget install --id GitHub.cli -e
-    echo Then open a new terminal and run: gh auth login --hostname github.com
-    goto failed
-)
-
-echo Checking the latest successful Windows build on main...
+echo Downloading the latest public Rollsend release...
 mkdir "%stage%" || goto failed
-gh.exe run list --repo "%repo%" --workflow windows.yml --branch main --status success --limit 1 --json databaseId --jq ".[0].databaseId // empty" > "%stage%\run.txt"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command ^
+  "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';" ^
+  "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12;" ^
+  "$zip = Join-Path $env:stage 'Rollsend.zip';" ^
+  "$checksum = $zip + '.sha256';" ^
+  "Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri ($env:asset + '.sha256') -OutFile $checksum;" ^
+  "Invoke-WebRequest -UseBasicParsing -TimeoutSec 180 -Uri $env:asset -OutFile $zip;" ^
+  "$expected = ((Get-Content -LiteralPath $checksum -Raw).Trim() -split '\s+')[0];" ^
+  "if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Release checksum mismatch. Please try again.' };" ^
+  "Expand-Archive -LiteralPath $zip -DestinationPath $env:stage;" ^
+  "foreach ($name in 'Rollsend.exe','NOTICE.txt','START-HERE.txt') { if (!(Test-Path -LiteralPath (Join-Path $env:stage $name) -PathType Leaf)) { throw ('Missing release file: ' + $name) } }"
 if errorlevel 1 (
-    echo Check your network and repository access. Sign in with: gh auth login --hostname github.com
-    goto cleanup
-)
-set /p "runId=" < "%stage%\run.txt"
-if not defined runId (
-    echo No successful Windows build found on main.
+    echo Download or verification failed. Check your connection and try again.
     goto cleanup
 )
 
-echo Downloading Rollsend-Windows-x64 from run %runId%...
-gh.exe run download "%runId%" --repo "%repo%" --name Rollsend-Windows-x64 --dir "%stage%"
-if errorlevel 1 (
-    echo Download failed. If the artifact expired, run Build Windows again on GitHub.
-    goto cleanup
-)
-if not exist "%stage%\Rollsend.exe" (
-    echo The download did not contain Rollsend.exe.
-    goto cleanup
-)
 move /y "%stage%\Rollsend.exe" "%app%\Rollsend.exe" >nul
 if errorlevel 1 (
-    echo Close the existing Rollsend receiver and try again.
+    echo Close the existing Rollsend receiver and check folder permissions.
     goto cleanup
 )
-move /y "%stage%\NOTICE.txt" "%app%\NOTICE.txt" >nul
-move /y "%stage%\START-HERE.txt" "%app%\START-HERE.txt" >nul
+move /y "%stage%\NOTICE.txt" "%app%\NOTICE.txt" >nul || goto cleanup
+move /y "%stage%\START-HERE.txt" "%app%\START-HERE.txt" >nul || goto cleanup
 rmdir /s /q "%stage%"
 if /i "%~1"=="--download-only" exit /b 0
 

@@ -4,15 +4,15 @@ Copy photos and videos from a phone browser to a Windows PC over a trusted home 
 
 ## One-click Windows updates
 
-On your Windows PC, run `git pull --ff-only` once in your existing Rollsend checkout to get [Update-and-Run.bat](Update-and-Run.bat). Install GitHub CLI with `winget install --id GitHub.cli -e`, then open a new PowerShell window and run `gh auth login --hostname github.com`. Use an account that can read this repository's Actions artifacts.
+In an existing Windows clone, run `git pull --ff-only` once to get the current [Update-and-Run.bat](Update-and-Run.bat). Close the old Rollsend console and double-click the batch file. It uses Windows PowerShell to download the latest public release and check its SHA-256 checksum before installing. No GitHub sign-in, GitHub CLI or Go installation is required.
 
-Close the previous Rollsend console and double-click **Update-and-Run.bat**. It downloads the latest successful Windows build on `main` and launches `Rollsend.exe` from the same folder as the batch file. For example, if you cloned into `D:\Projects\Rollsend`, the executable is `D:\Projects\Rollsend\Rollsend.exe`. Each update replaces the executable, `NOTICE.txt` and `START-HERE.txt` in that folder. Git ignores all three files.
+The updater replaces `Rollsend.exe`, `NOTICE.txt` and `START-HERE.txt` beside the batch file, then starts Rollsend. For example, if you cloned into `D:\Projects\Rollsend`, your executable is `D:\Projects\Rollsend\Rollsend.exe`. Git ignores all three files. Your photos stay in your chosen backup folder.
 
-Updating requires internet access. No Go installation is needed. Pull again only to update the script or source files. To run offline, double-click `Rollsend.exe` in the cloned folder. Run `.\Update-and-Run.bat --download-only` to update without launching.
+Run `.\Update-and-Run.bat --download-only` to update without launching. Updates require internet access. To run offline, open `Rollsend.exe` directly.
 
-## Download a Windows build
+## Download without Git
 
-Every push runs the Windows tests and builds the x64 executable. Sign in to GitHub, open [Build Windows](https://github.com/Gokulln10/Rollsend/actions/workflows/windows.yml), select a successful run for your branch and download **Rollsend-Windows-x64** under **Artifacts**. Extract the ZIP before running the app. You can also select **Run workflow** to rebuild without a push.
+[Download the latest Windows x64 ZIP](https://github.com/Gokulln10/Rollsend/releases/latest/download/Rollsend-Windows-x64.zip) and extract it. The ZIP includes the updater. Each tested build of the current `main` branch publishes a [GitHub Release](https://github.com/Gokulln10/Rollsend/releases) with a checksum. Other branches only produce build artifacts.
 
 ## First transfer
 
