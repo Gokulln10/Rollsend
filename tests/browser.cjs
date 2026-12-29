@@ -202,6 +202,8 @@ async function main(){
  assert.equal(await desk.locator('#batchBytes').textContent(),'10.5 MB of 41.9 MB');
  assert.equal(await desk.locator('#percent').textContent(),'20%');
  assert.match(await desk.locator('#batchEta').textContent(),/^Est\. .+ left$/);
+ await page.getByText('Ready next · last.mov',{exact:true}).waitFor();
+ assert.equal(await desk.locator('#filename').textContent(),movie.name);
  await page.locator('#start').click();
  release();
  await page.getByText('Paused',{exact:true}).waitFor();
@@ -214,6 +216,33 @@ async function main(){
  assert.equal(await desk.locator('#batchPercent').textContent(),'100%');
  assert.equal(await desk.locator('#batchBytes').textContent(),'41.9 MB of 41.9 MB');
  console.log('PASS byte-weighted batch progress, ETA, refresh, pause, resume, skip, failure and retry');
+
+ // Pause while a pending worker read has become the current file. On
+ // resume, a blocked worker must leave all later files usable in order.
+ await page.evaluate(()=>{
+   window.starts=[];
+   window.Worker=class {
+     constructor(){if(window.stopped) throw new Error('Workers unavailable');}
+     postMessage({file}){window.starts.push(file.name);}
+     terminate(){window.stopped=true;}
+   };
+ });
+ const slow={...video,name:'slow.mov',buffer:Buffer.from(video.buffer)};
+ slow.buffer[38]++;
+ const finalPhoto={...photos[0],name:'final.jpg',buffer:Buffer.from('last file')};
+ await choose([photos[0],slow,finalPhoto]);
+ await page.getByText('slow.mov',{exact:true}).waitFor();
+ assert.deepEqual(await page.evaluate(()=>window.starts),['slow.mov']);
+ await page.locator('#start').click();
+ await page.getByText('Paused',{exact:true}).waitFor();
+ assert.equal(await page.evaluate(()=>window.stopped),true);
+ assert.equal(await page.locator('#next').textContent(),'');
+ await page.locator('#start').click();
+ await page.getByText('Transfer complete').waitFor();
+ assert.equal(await page.locator('#counts').textContent(),'2 saved · 1 skipped · 0 failed');
+ assert.ok(fs.readFileSync(path.join(month,slow.name)).equals(slow.buffer));
+ assert.ok(fs.readFileSync(path.join(folder,'Unknown Date',finalPhoto.name)).equals(finalPhoto.buffer));
+ console.log('PASS cancellation while awaiting preparation, fallback without a worker, and duplicate detection');
  console.log('PASS year/month sorting, folder selection, batch pause, folder persistence, QR, pair, interruption, restart, resume, duplicate, collision and byte comparison');
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await stop();await browser?.close()});

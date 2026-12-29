@@ -10,6 +10,7 @@ section{background:#103635;color:#fff;border-radius:26px;padding:28px 20px;text-
 svg{color:#bcf485}
 h2{font-size:21px;margin:12px 0 4px;overflow-wrap:anywhere}
 #detail,#counts{color:#d4e3da;font-size:14px;overflow-wrap:anywhere}
+#next:not(:empty){color:#bcf485;font-size:13px;overflow-wrap:anywhere;margin-top:8px}
 button{background:#bcf485;color:#103635;font:inherit;font-weight:700;border:0;padding:15px 10px;width:100%;border-radius:14px;margin-top:22px;cursor:pointer}
 button:disabled{opacity:.55;cursor:default}
 button.secondary{color:#fff;background:#29504e;padding:10px}

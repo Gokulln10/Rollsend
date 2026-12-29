@@ -20,6 +20,73 @@ function fileInfo(file) {
   return prepared.get(file);
 }
 
+function showPreparation(file, read) {
+  el('bar').value = 0.5 * read / file.size;
+  el('detail').textContent = read
+    ? 'Preparing on phone · '+size(read)+' of '+size(file.size)+' read'
+    : 'Preparing '+size(file.size)+' on your phone…';
+}
+
+// Reuse one worker for a run. Only send() can advance the queue or contact
+// the PC. A speculative read has no effect on receipts or batch counters.
+let worker, pending;
+function stopPreparation() {
+  worker?.terminate();
+  worker = null;
+  pending?.finish();
+  el('next').textContent = '';
+}
+
+function prepareNext(file) {
+  if (!file?.size || paused || pending || batch.serial || fileInfo(file).hash) return;
+  const job = {file,read:0};
+  pending = job;
+  job.ready = new Promise(resolve=>{
+    job.finish = ()=>{
+      clearTimeout(job.timer);
+      pending = null;
+      resolve();
+    };
+  });
+  const fallback = ()=>{
+    if (pending !== job) return;
+    batch.serial = true;
+    stopPreparation();
+  };
+  // Don't let an unavailable worker or a stalled media provider block the
+  // queue. The foreground path retries reads when the file becomes current.
+  const watch = ()=>{
+    clearTimeout(job.timer);
+    job.timer = setTimeout(fallback,30000);
+  };
+  try {
+    if (!worker) worker = new Worker('prepare.js');
+    worker.onerror = worker.onmessageerror = fallback;
+    worker.onmessage = ({data})=>{
+      if (pending !== job) return;
+      if (data.failed) return fallback();
+      job.read = data.read;
+      if (data.hash) {
+        fileInfo(file).hash = data.hash;
+        job.finish();
+      } else {
+        watch();
+      }
+      if (queue[0] === file) {
+        showPreparation(file,data.read);
+      } else {
+        el('next').textContent = data.hash ? 'Ready next · '+file.name
+          : 'Preparing next · '+file.name+' · '+Math.floor(100*data.read/file.size)+'%';
+      }
+    };
+    watch();
+    worker.postMessage({file,chunkSize});
+    el('next').textContent = 'Preparing next · '+file.name;
+  } catch {
+    fallback();
+  }
+}
+
 // Each request describes the selection before the current file. Absolute
 // counts survive retries and don't require the PC to keep a whole manifest.
 function batchSummary() {
@@ -66,6 +133,7 @@ function counts() {
 }
 files.onchange = () => {
   if (!files.files.length) return;
+  stopPreparation();
   queue = Array.from(files.files);
   batch = {total:queue.length, size:queue.reduce((n,f)=>n+f.size,0), confirmed:0, measured:0, elapsed:0};
   failures = [];
@@ -121,32 +189,39 @@ async function send(file) {
   const bar = el('bar');
   const detail = el('detail');
   const total = size(file.size);
+  el('next').textContent = '';
   if (!file.size) throw new Error('Empty file');
   // Preparation and transmission each process the whole file. Keep one
   // progress bar across both passes and reserve completion for a PC receipt.
   const info = fileInfo(file);
   const started = performance.now();
-  const fresh = !info.hash;
+  const fresh = !info.attempted;
+  info.attempted = true;
   const {transfer} = info;
   if (!info.hash) {
-    bar.value = 0;
-    detail.textContent = 'Preparing '+total+' on your phone…';
+    const job = pending?.file === file ? pending : null;
+    showPreparation(file,job?.read || 0);
     // Help the PC explain the wait for large videos. Uploads never depend
     // on this optional notice or count it as received file data.
     if (file.size > chunkSize) {
       post('prepare',JSON.stringify({Name:file.name,Size:file.size}),transfer).catch(()=>{});
     }
+    if (job) await job.ready;
+    if (paused) return;
+  }
+  if (!info.hash) {
     const hash = sha256.create();
     for (let pos=0; pos<file.size; pos+=chunkSize) {
       if (paused) return;
       const bytes = await readPiece(file,pos);
       hash.update(new Uint8Array(bytes));
-      const read = pos + bytes.byteLength;
-      bar.value = 0.5 * read / file.size;
-      detail.textContent = 'Preparing on phone · '+size(read)+' of '+total+' read';
+      showPreparation(file,pos + bytes.byteLength);
     }
     info.hash = hash.hex();
   }
+  if (paused) return;
+  bar.value = 0.5;
+  prepareNext(queue[1]);
   const id = info.hash;
   const meta = JSON.stringify({Name:file.name,Size:file.size,Hash:id,TimeZone:phoneZone});
   detail.textContent = 'Checking for a copy on your PC…';
@@ -173,8 +248,8 @@ async function send(file) {
         if (last && result.Status==='upload') result = await post('check',meta,transfer);
       }
       if (result.Status === 'saved' || result.Status === 'duplicate') {
-        // Time complete transfers including phone preparation and PC
-        // verification. Skips and previously received bytes aren't bandwidth.
+        // Count only time spent at the front of the queue. Preparation that
+        // overlapped the previous upload was already included in its timing.
         if (fromStart && result.Status==='saved') {
           batch.measured += file.size;
           batch.elapsed += performance.now()-started;
@@ -198,6 +273,7 @@ async function send(file) {
 start.onclick = async () => {
   if (running) {
     paused = true;
+    stopPreparation();
     start.disabled = true;
     start.textContent = 'Pausing…';
     return;
@@ -246,6 +322,7 @@ start.onclick = async () => {
     queue.shift();
     counts();
   }
+  stopPreparation();
   if (paused && queue.length && start.disabled) await notifyBatch(queue[0],true);
   running = false;
   start.disabled = false;

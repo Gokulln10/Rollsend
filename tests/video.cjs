@@ -45,6 +45,57 @@ async function digest(filename) {
   return hash.digest('hex');
 }
 
+async function pipeline(page,desk) {
+  const first=path.join(root,'first.mov');
+  const last=path.join(root,'last.jpg');
+  fs.writeFileSync(first,Buffer.alloc(5*1024*1024,53));
+  fs.writeFileSync(last,Buffer.alloc(1024,42));
+  const calls=[];
+  page.on('request',request=>{
+    if (/\/api\/(check|prepare)$/.test(request.url())) calls.push(JSON.parse(request.postData()).Name);
+  });
+  await page.evaluate(()=>{
+    // Count main-thread reads of the large file. A second checksum pass
+    // would read it twice before it reaches the PC.
+    window.reads=0;
+    const slice=File.prototype.slice;
+    File.prototype.slice=function(...args){
+      if (this.name==='IMG_4200.MOV') window.reads++;
+      return slice.apply(this,args);
+    };
+  });
+  await page.locator('#files').setInputFiles([first,file,last]);
+  let release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  await page.route(/\/api\/chunk\?.*offset=4194304(&|$)/,async route=>{
+    await gate;
+    await route.continue();
+  },{times:1});
+  await page.locator('#start').click();
+  try {
+    await desk.getByText('Receiving',{exact:true}).waitFor({timeout:10000});
+    await page.getByText('Ready next · IMG_4200.MOV',{exact:true}).waitFor({timeout:120000});
+    assert.equal(await page.locator('#summary').textContent(),'first.mov');
+    assert.equal(await desk.locator('#filename').textContent(),'first.mov');
+    assert.equal(await desk.locator('#received').evaluate(bar=>bar.value),4194304);
+    assert.ok(calls.every(name=>name==='first.mov'),'next file contacted the PC early');
+    assert.equal(await page.evaluate(()=>window.reads),0);
+    console.log('PASS next video prepared while first upload was still in flight');
+  } finally {
+    release();
+  }
+  await page.getByText('Transfer complete',{exact:true}).waitFor({timeout:180000});
+  await desk.getByText('Batch complete',{exact:true}).waitFor({timeout:6000});
+  assert.equal(await page.locator('#counts').textContent(),'3 saved · 0 skipped · 0 failed');
+  assert.equal(await page.locator('#next').textContent(),'');
+  assert.equal(await page.evaluate(()=>window.reads),Math.ceil(size/(4*1024*1024)));
+  assert.deepEqual(calls.filter(name=>name!=='first.mov'),['IMG_4200.MOV','last.jpg']);
+  for (const [src,dest] of [[first,path.join(folder,'Unknown Date','first.mov')],[file,expected],[last,path.join(folder,'Unknown Date','last.jpg')]]) {
+    assert.equal(await digest(dest),await digest(src));
+  }
+  console.log('PASS sequential uploads, one checksum per file, batch completion and identical bytes');
+}
+
 async function run(){
   video();
   let browser;
@@ -65,6 +116,10 @@ async function run(){
     page.on('request',req=>{if(req.url().includes('/api/chunk?'))chunks++;});
     await page.goto(await desk.locator('small').textContent());
     await page.getByText('● Paired').waitFor();
+    if (process.env.TEST_PIPELINE==='1') {
+      await pipeline(page,desk);
+      return;
+    }
     await page.locator('#files').setInputFiles(file);
     await page.evaluate(()=>{
       const bar=document.querySelector('#bar'),detail=document.querySelector('#detail');
