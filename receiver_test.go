@@ -24,6 +24,47 @@ func desktopProgress(t *testing.T, desk http.Handler) []transfer {
 	return files
 }
 
+func TestBatchNotices(t *testing.T) {
+	s := receiver{token: token()}
+	if err := s.setFolder(t.TempDir(), ""); err != nil {
+		t.Fatal(err)
+	}
+	desk := s.desktop("/pc", nil, "", s.folder, "", nil)
+	h := s.handler()
+	b := batchProgress{Total: 2, Size: 12, Saved: 1, Confirmed: 7}
+	send := func(auth, version string, summary batchProgress, want int) {
+		t.Helper()
+		body, _ := json.Marshal(media{Name: "next.mov", Size: 5})
+		header, _ := json.Marshal(summary)
+		req := httptest.NewRequest("POST", "/api/batch", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+auth)
+		req.Header.Set("X-Rollsend-Destination", version)
+		req.Header.Set("X-Rollsend-Transfer", "next")
+		req.Header.Set("X-Rollsend-Batch", string(header))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("expected %d, got %d %s", want, w.Code, w.Body)
+		}
+	}
+	send("wrong", s.version, b, 401)
+	send(s.token, "stale", b, 412)
+	invalid := b
+	invalid.Confirmed++
+	send(s.token, s.version, invalid, 400)
+	invalid = b
+	invalid.Failed++
+	send(s.token, s.version, invalid, 400)
+	if len(desktopProgress(t, desk)) != 0 {
+		t.Fatal("invalid notice affected progress")
+	}
+	send(s.token, s.version, b, 204)
+	files := desktopProgress(t, desk)
+	if len(files) != 1 || files[0].Status != "phoneError" || files[0].Received != 0 || files[0].Batch == nil || *files[0].Batch != b {
+		t.Fatalf("unexpected phone error progress: %+v", files)
+	}
+}
+
 func TestPrivateProgress(t *testing.T) {
 	s := receiver{token: token()}
 	if err := s.setFolder(t.TempDir(), ""); err != nil {
@@ -157,11 +198,15 @@ func TestLargeVideoTransfer(t *testing.T) {
 	hash := fmt.Sprintf("%x", sum.Sum(nil))
 	const name = "VID_20230825_081000.mp4"
 	const relative = "2023/08 - August/" + name
+	// The video follows a saved file and a skipped file and has one more file after it.
+	batch := batchProgress{Total: 4, Saved: 1, Skipped: 1, Size: size + 5000, Confirmed: 2000, Rate: 1000000}
+	summary, _ := json.Marshal(batch)
 	desk := s.desktop("/pc", nil, "", dir, "", nil)
 	meta, _ := json.Marshal(media{Name: name, Size: size, Hash: hash})
 	start := httptest.NewRequest("POST", "/api/check", bytes.NewReader(meta))
 	start.Header.Set("Authorization", "Bearer "+s.token)
 	start.Header.Set("X-Rollsend-Destination", s.version)
+	start.Header.Set("X-Rollsend-Batch", string(summary))
 	h.ServeHTTP(httptest.NewRecorder(), start)
 	for pos := 0; pos < size; pos += chunk {
 		block[0] = byte(pos / chunk)
@@ -173,6 +218,7 @@ func TestLargeVideoTransfer(t *testing.T) {
 		req := httptest.NewRequest("POST", endpoint, bytes.NewReader(block[:n]))
 		req.Header.Set("Authorization", "Bearer "+s.token)
 		req.Header.Set("X-Rollsend-Destination", s.version)
+		req.Header.Set("X-Rollsend-Batch", string(summary))
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
 		var result reply
@@ -185,6 +231,9 @@ func TestLargeVideoTransfer(t *testing.T) {
 		files := desktopProgress(t, desk)
 		if len(files) != 1 || files[0].Name != name || files[0].Received != int64(pos+n) || files[0].Size != size || files[0].Status != result.Status || files[0].Path != result.Name {
 			t.Fatalf("PC progress after %d bytes: %+v", pos+n, files)
+		}
+		if files[0].Batch == nil || *files[0].Batch != batch {
+			t.Fatalf("batch changed during upload: %+v", files[0].Batch)
 		}
 	}
 	file, err := os.Open(filepath.Join(dir, filepath.FromSlash(relative)))

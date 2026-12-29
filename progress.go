@@ -20,6 +20,7 @@ type transfer struct {
 	Name, Status, Path          string
 	Size, Received, IdleSeconds int64
 	BytesPerSecond              float64
+	Batch                       *batchProgress `json:",omitempty"`
 }
 
 // Measure between confirmed writes. The first upload offset after a check
@@ -58,7 +59,12 @@ func (l *transferLog) update(key string, m media, result reply) {
 	for i, prev := range l.recent {
 		if prev.key == key && prev.Size == m.Size {
 			// The optional preparation notice may arrive after the first check.
-			if result.Status == "preparing" {
+			if result.Status == "preparing" && prev.Status != "paused" && prev.Status != "phoneError" && prev.Status != "corrupt" {
+				return
+			}
+			// A phone-side error notice must not obscure a definitive PC result.
+			if (result.Status == "phoneError" || result.Status == "paused") &&
+				(prev.Status == "corrupt" || prev.Status == "saved" || prev.Status == "duplicate") {
 				return
 			}
 			t = prev
@@ -69,6 +75,7 @@ func (l *transferLog) update(key string, m media, result reply) {
 	if m.Name != "" {
 		t.Name = m.Name
 	}
+	t.Batch = m.batch
 	now := time.Now()
 	t.BytesPerSecond = t.nextSpeed(result, now)
 	t.Status, t.Path = result.Status, result.Name
@@ -86,8 +93,12 @@ func (l *transferLog) snapshot() ([]transfer, string) {
 	out := make([]transfer, len(l.recent))
 	copy(out, l.recent)
 	for i := range out {
-		if out[i].Status == "upload" || out[i].Status == "preparing" {
-			out[i].IdleSeconds = int64(time.Since(out[i].updated) / time.Second)
+		t := &out[i]
+		b := t.Batch
+		waitingForNext := i == 0 && b != nil && (t.Status == "saved" || t.Status == "duplicate") &&
+			b.Saved+b.Skipped+b.Failed+1 < b.Total
+		if t.Status == "upload" || t.Status == "preparing" || waitingForNext {
+			t.IdleSeconds = int64(time.Since(t.updated) / time.Second)
 		}
 	}
 	return out, l.version

@@ -98,6 +98,7 @@ async function main(){
  await page.waitForFunction(()=>document.querySelector('#detail').textContent.includes('Reconnecting'));
  await page.reload();
  await stage('Receiving');
+ assert.equal(await desk.locator('#batch').isVisible(),false);
  assert.equal(await desk.locator('#filename').textContent(),video.name);
  assert.equal(await desk.locator('#percent').textContent(),'80%');
  assert.equal(await desk.locator('#received').evaluate(bar=>bar.value),4194304);
@@ -124,6 +125,8 @@ async function main(){
  assert.equal(await page.locator('#paths li').count(),3);
  await desk.locator('#activity').filter({hasText:'clip (1).mov'}).waitFor({timeout:5000});
  assert.match(await desk.locator('#history').textContent(),/Already on PC · 2021\/07 - July\/clip.mov/);
+ assert.equal(await desk.locator('#batchPercent').textContent(),'100%');
+ assert.equal(await desk.locator('#batchCounts').textContent(),'3 of 3 files confirmed · 2 saved · 1 skipped');
  console.log('PASS PC progress, interruption warning, receiver offline, duplicate and final paths');
 
  // Lose the PC response to the final chunk. The file must already be visible
@@ -158,17 +161,59 @@ async function main(){
    if (sends===2) body[5]++;
    await route.continue({postData:body});
  });
- await choose([broken]);
+ await choose([lost,broken]);
  await page.getByText('Some files need attention').waitFor();
  assert.equal(sends,2);
  assert.equal(fs.existsSync(path.join(month,broken.name)),false);
  assert.equal(await page.locator('#errors li').isVisible(),true);
  await stage('Verification failed');
  assert.equal(await desk.locator('#meter').isVisible(),false);
+ assert.equal(await desk.locator('#batchPercent').textContent(),'50%');
+ assert.equal(await desk.locator('#batchCounts').textContent(),'1 of 2 files confirmed · 0 saved · 1 skipped · 1 failed');
+ assert.equal(await desk.locator('#batchEta').textContent(),'Needs attention');
  await page.locator('#start').click();
  await page.getByText('Transfer complete').waitFor();
+ await desk.getByText('Batch complete',{exact:true}).waitFor({timeout:5000});
+ assert.equal(await desk.locator('#batchCounts').textContent(),'2 of 2 files confirmed · 1 saved · 1 skipped');
  assert.ok(fs.readFileSync(path.join(month,broken.name)).equals(broken.buffer));
  console.log('PASS lost confirmation, checksum failure, explicit retry and saved paths');
+
+ // Eight small files, a verified duplicate and two videos. Hold the first
+ // video response with exactly 10 of 40 MiB accounted for across 11 files.
+ await page.unroute('**/api/chunk?*');
+ const photos=Array.from({length:8},(_,i)=>({
+   name:'photo'+i+'.jpg',mimeType:'image/jpeg',buffer:Buffer.alloc(128*1024,i+1)
+ }));
+ const movie={...video,name:'batch.mov',buffer:Buffer.alloc(20*1024*1024,23)};
+ const tail={...video,name:'last.mov',buffer:Buffer.alloc(14*1024*1024,27)};
+ let release;
+ const gate=new Promise(resolve=>{release=resolve;});
+ await page.route(/\/api\/chunk\?.*size=20971520&offset=0$/,async route=>{
+   const response=await route.fetch();
+   await gate;
+   await route.fulfill({response});
+ },{times:1});
+ await choose([...photos,lost,movie,tail]);
+ const waitForQuarter=()=>desk.locator('#batchPercent').filter({hasText:'25%'}).waitFor({timeout:8000});
+ await waitForQuarter();
+ await desk.reload();
+ await waitForQuarter();
+ assert.equal(await desk.locator('#batchCounts').textContent(),'9 of 11 files confirmed · 8 saved · 1 skipped');
+ assert.equal(await desk.locator('#batchBytes').textContent(),'10.5 MB of 41.9 MB');
+ assert.equal(await desk.locator('#percent').textContent(),'20%');
+ assert.match(await desk.locator('#batchEta').textContent(),/^Est\. .+ left$/);
+ await page.locator('#start').click();
+ release();
+ await page.getByText('Paused',{exact:true}).waitFor();
+ await desk.getByText('Batch paused',{exact:true}).waitFor({timeout:5000});
+ assert.equal(await desk.locator('#batchPercent').textContent(),'25%');
+ await page.locator('#start').click();
+ await page.getByText('Transfer complete').waitFor();
+ await desk.getByText('Batch complete',{exact:true}).waitFor({timeout:5000});
+ assert.equal(await desk.locator('#batchCounts').textContent(),'11 of 11 files confirmed · 10 saved · 1 skipped');
+ assert.equal(await desk.locator('#batchPercent').textContent(),'100%');
+ assert.equal(await desk.locator('#batchBytes').textContent(),'41.9 MB of 41.9 MB');
+ console.log('PASS byte-weighted batch progress, ETA, refresh, pause, resume, skip, failure and retry');
  console.log('PASS year/month sorting, folder selection, batch pause, folder persistence, QR, pair, interruption, restart, resume, duplicate, collision and byte comparison');
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await stop();await browser?.close()});

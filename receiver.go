@@ -30,6 +30,7 @@ type receiver struct {
 type media struct {
 	Name, Hash, TimeZone string
 	Size                 int64
+	batch                *batchProgress
 }
 type reply struct {
 	Offset int64
@@ -65,6 +66,10 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 	fail := func(code int, msg string) { http.Error(w, msg, code) }
 	if r.Header.Get("Authorization") != "Bearer "+s.token {
 		fail(401, "Scan the current QR code to reconnect.")
+		return
+	}
+	if r.URL.Path == "/api/batch" {
+		s.batchNotice(w, r)
 		return
 	}
 	if r.URL.Path == "/api/pair" {
@@ -131,6 +136,7 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 	if key == "" {
 		key = m.Hash
 	}
+	m.batch = readBatch(r, m.Size)
 	if r.URL.Path == "/api/chunk" {
 		var err error
 		data, err = io.ReadAll(http.MaxBytesReader(w, r.Body, chunk))

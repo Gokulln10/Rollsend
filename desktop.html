@@ -21,13 +21,19 @@ section,form{border-radius:22px;background:#1b4042;padding:26px;overflow-wrap:an
 section+form,#recent{margin-top:20px}
 h2,#active strong{display:block;font-size:19px;letter-spacing:-.3px}
 p,footer,label,small,#history{color:#c0d5d2;font-size:14px}
-#monitor{background:#eef4e9;color:#103635}
+#monitor{background:#eef4e9;color:#103635;overflow:hidden;font-variant-numeric:tabular-nums}
 #monitor h2{font-size:15px;letter-spacing:0}
 #monitor p{color:#42625d}
+#batch{background:#d8ecda;margin:-26px -26px 20px;padding:20px 26px}
+#batch .line{flex-wrap:wrap;row-gap:3px}
+#batch progress{background:#b7d5bf;color:#16674d;margin-top:14px}
+#batch progress::-webkit-progress-bar{background:#b7d5bf}
+#batchEta{color:#195d45;font-size:15px}
+#batchCounts{margin-top:6px}
+#batchFailed{color:#954017;font-weight:650}
 #stage{color:#226640}
 #monitor.warning #stage,#monitor.warning #activity{color:#954017}
 #filename{font-size:clamp(21px,2.5vw,29px);line-height:1.25;letter-spacing:-.6px;margin:20px 0 14px;font-weight:650}
-#meter{font-variant-numeric:tabular-nums}
 progress{display:block;appearance:none;width:100%;height:12px;border:0;border-radius:9px;overflow:hidden;background:#d2e0d6;color:#16875d;margin-bottom:8px}
 progress::-webkit-progress-bar{background:#d2e0d6}
 progress::-webkit-progress-value{background:currentColor;border-radius:9px}
@@ -65,6 +71,7 @@ small{display:block;font-size:12px;user-select:all}
  body{padding:18px 14px;max-width:620px}
  main{grid-template-columns:minmax(0,1fr)}
  section,form{padding:20px}
+ #batch{margin:-20px -20px 18px;padding:18px 20px}
  h1{font-size:26px}
 }
 </style>
@@ -78,7 +85,13 @@ small{display:block;font-size:12px;user-select:all}
 <div>
 {{if .Links}}
 <section id="monitor" aria-label="Transfer progress" data-destination="{{.Version}}">
-<div class="line"><h2>Incoming transfers</h2><strong id="stage" role="status"></strong></div>
+<div id="batch" hidden>
+<div class="line"><h2>Batch progress</h2><strong id="batchEta"></strong></div>
+<progress id="batchBar" aria-label="Overall batch progress" max="100" value="0"></progress>
+<div class="line"><span id="batchBytes"></span><strong id="batchPercent"></strong></div>
+<p id="batchCounts"><strong id="batchFiles"></strong><span id="batchResults"></span><span id="batchFailed"></span></p>
+</div>
+<div class="line"><h2 id="fileHeading">Incoming transfers</h2><strong id="stage" role="status"></strong></div>
 <div id="filename">Waiting for files</div>
 <div id="meter" hidden>
 <progress id="received" aria-label="File data on this PC" max="1" value="0"></progress>
@@ -167,6 +180,7 @@ const el = id => document.getElementById(id);
 const waitSeconds = 12;
 const labels = {
   preparing:'Preparing on phone', checking:'Checking for a copy', verifying:'Verifying on PC',
+  paused:'Paused', phoneError:'Could not send',
   saved:'Saved', duplicate:'Already on PC', corrupt:'Verification failed',
   failed:'Could not save', unavailable:'Folder unavailable'
 };
@@ -179,6 +193,7 @@ function stage(file) {
 function size(n) {
   if (n < 1000) return n+' B';
   if (n < 1e6) return (n/1000).toFixed(1)+' KB';
+  if (n >= 1e9) return (n/1e9).toFixed(2)+' GB';
   return (n/1e6).toFixed(1)+' MB';
 }
 function duration(seconds) {
@@ -192,6 +207,8 @@ function duration(seconds) {
 function description(file) {
   const seconds = file.IdleSeconds;
   switch (file.Status) {
+    case 'paused': return 'Tap Resume on your phone to continue the batch.';
+    case 'phoneError': return 'Check the error on your phone and retry this file.';
     case 'preparing':
       if (seconds >= 60) return 'No file data received yet. Check whether the phone is still preparing this file.';
       return 'The phone is reading this file. No file data received yet.';
@@ -208,15 +225,54 @@ function description(file) {
     case 'unavailable': return 'Check that the selected drive is connected, then resume on your phone.';
   }
 }
+
+function batchTime(file, complete, failed) {
+  const {Batch:b, Status, Size, Received, IdleSeconds} = file;
+  if (complete) return 'Batch complete';
+  if (Status === 'paused') return 'Batch paused';
+  if (failed || ['failed','unavailable'].includes(Status)) return 'Needs attention';
+  if (IdleSeconds >= (Status === 'preparing' ? 60 : waitSeconds)) return 'Waiting for data';
+  const current = Size-Received;
+  const later = b.Size-b.Confirmed-Size;
+  if (current+later === 0) return 'Finishing…';
+  // Use the current link speed for this upload, and measured end-to-end
+  // times (including preparation and verification) for the remaining files.
+  const rate = file.BytesPerSecond || b.Rate;
+  if (!rate) return 'Estimating…';
+  return 'Est. '+duration(current/rate + later/(b.Rate || rate))+' left';
+}
+function renderBatch(file) {
+  const b = file.Batch;
+  el('batch').hidden = !b;
+  el('fileHeading').textContent = b ? 'Current file' : 'Incoming transfers';
+  if (!b) return;
+  const saved = b.Saved + Number(file.Status === 'saved');
+  const skipped = b.Skipped + Number(file.Status === 'duplicate');
+  const failed = b.Failed + Number(['corrupt','phoneError'].includes(file.Status));
+  const confirmed = saved+skipped;
+  const complete = confirmed === b.Total;
+  const done = b.Confirmed + file.Received;
+  // A final write is still subject to verification. Even a zero-byte failure
+  // must keep the batch short of 100% until every file has a receipt.
+  const percent = complete ? 100 : Math.min(99.9, Math.floor(1000*done/(b.Size || 1))/10);
+  el('batchBar').value = percent;
+  el('batchPercent').textContent = percent+'%';
+  el('batchBytes').textContent = size(done)+' of '+size(b.Size);
+  el('batchFiles').textContent = confirmed+' of '+b.Total+' files confirmed';
+  el('batchResults').textContent = ' · '+saved+' saved · '+skipped+' skipped';
+  el('batchFailed').textContent = failed ? ' · '+failed+' failed' : '';
+  el('batchEta').textContent = batchTime(file, complete, failed);
+}
 function render([file, ...recent]) {
   if (!file) return;
+  renderBatch(file);
   const {Status, Size, Received, BytesPerSecond} = file;
   const stalled = Status === 'upload' && file.IdleSeconds >= waitSeconds;
-  el('monitor').classList.toggle('warning', stalled || ['corrupt','failed','unavailable'].includes(Status));
+  el('monitor').classList.toggle('warning', stalled || ['corrupt','failed','unavailable','phoneError'].includes(Status));
   if (el('stage').textContent !== stage(file)) el('stage').textContent = stage(file);
   el('filename').textContent = file.Name || 'Incoming file';
   el('activity').textContent = description(file);
-  el('meter').hidden = !['preparing','upload','verifying','saved'].includes(Status);
+  el('meter').hidden = !['preparing','upload','verifying','saved'].includes(Status) && !(Status === 'paused' && Received);
   el('received').max = Size;
   el('received').value = Received;
   el('bytes').textContent = size(Received)+' of '+size(Size)+(Status === 'preparing' ? ' received' : ' on disk');
@@ -259,6 +315,7 @@ async function refresh() {
     online.classList.remove('offline');
   } catch {
     el('metrics').hidden = true;
+    el('batchEta').textContent = 'Offline';
     previous = '';
     if (!online.classList.contains('offline')) {
       online.classList.add('offline');

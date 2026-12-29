@@ -7,21 +7,47 @@ window.addEventListener('hashchange', () => location.reload());
 const phoneZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const chunkSize = 4 * 1024 * 1024;
 let queue = [], running = false, paused = false, saved = 0, skipped = 0, failures = [];
+let batch;
 let destination = '';
 const size = n => n >= 1e9 ? (n / 1e9).toFixed(2)+' GB' : (n / 1e6).toFixed(1)+' MB';
 const prepared = new WeakMap();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+function fileInfo(file) {
+  if (!prepared.has(file)) {
+    prepared.set(file,{transfer:crypto.getRandomValues(new Uint32Array(4)).join('-')});
+  }
+  return prepared.get(file);
+}
+
+// Each request describes the selection before the current file. Absolute
+// counts survive retries and don't require the PC to keep a whole manifest.
+function batchSummary() {
+  return JSON.stringify({
+    Total:batch.total, Size:batch.size, Confirmed:batch.confirmed,
+    Saved:saved, Skipped:skipped, Failed:failures.length,
+    Rate:batch.elapsed ? Math.round(1000*batch.measured/batch.elapsed) : 0
+  });
+}
+
 async function post(path, body, transfer) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 180000);
+  const timeout = setTimeout(() => controller.abort(), path==='batch' ? 1500 : 180000);
   try {
     const headers = {Authorization:'Bearer '+token,'X-Rollsend-Destination':destination};
     if (transfer) headers['X-Rollsend-Transfer'] = transfer;
+    if (transfer && batch.total>1) headers['X-Rollsend-Batch'] = batchSummary();
     const res = await fetch('/api/'+path, {method:'POST', headers, body, signal:controller.signal});
     if (!res.ok) throw Object.assign(new Error(await res.text()), {code:res.status});
     return res.status === 204 ? null : await res.json();
   } finally { clearTimeout(timeout); }
+}
+
+// A pause or a local file read failure can happen before the first upload request.
+async function notifyBatch(file, paused) {
+  if (batch.total<2) return;
+  const body = JSON.stringify({Name:file.name,Size:file.size,Paused:paused});
+  await post('batch',body,fileInfo(file).transfer).catch(()=>{});
 }
 
 async function pair() {
@@ -41,6 +67,7 @@ function counts() {
 files.onchange = () => {
   if (!files.files.length) return;
   queue = Array.from(files.files);
+  batch = {total:queue.length, size:queue.reduce((n,f)=>n+f.size,0), confirmed:0, measured:0, elapsed:0};
   failures = [];
   saved = skipped = 0;
   el('list').replaceChildren();
@@ -50,7 +77,7 @@ files.onchange = () => {
   el('paths').replaceChildren();
   el('locations').hidden = true;
   el('summary').textContent = queue.length+' selected';
-  el('detail').textContent = size(queue.reduce((n,f)=>n+f.size,0));
+  el('detail').textContent = size(batch.size);
   el('transfer').hidden = false;
   el('bar').value = 0;
   el('bar').hidden = false;
@@ -97,11 +124,9 @@ async function send(file) {
   if (!file.size) throw new Error('Empty file');
   // Preparation and transmission each process the whole file. Keep one
   // progress bar across both passes and reserve completion for a PC receipt.
-  let info = prepared.get(file);
-  if (!info) {
-    info = {transfer:crypto.getRandomValues(new Uint32Array(4)).join('-')};
-    prepared.set(file,info);
-  }
+  const info = fileInfo(file);
+  const started = performance.now();
+  const fresh = !info.hash;
   const {transfer} = info;
   if (!info.hash) {
     bar.value = 0;
@@ -128,6 +153,7 @@ async function send(file) {
   for (let attempt=0; !paused; attempt++) {
     try {
       let result = await post('check',meta,transfer);
+      const fromStart = fresh && attempt===0 && result.Offset===0;
       while (result.Status === 'upload' && result.Offset < file.size) {
         if (paused) return;
         const pos = result.Offset;
@@ -147,12 +173,18 @@ async function send(file) {
         if (last && result.Status==='upload') result = await post('check',meta,transfer);
       }
       if (result.Status === 'saved' || result.Status === 'duplicate') {
+        // Time complete transfers including phone preparation and PC
+        // verification. Skips and previously received bytes aren't bandwidth.
+        if (fromStart && result.Status==='saved') {
+          batch.measured += file.size;
+          batch.elapsed += performance.now()-started;
+        }
         recordLocation(result);
         return result.Status;
       }
       // A failed checksum is not a network interruption. Do not silently
       // retransmit an entire video and reset the progress bar.
-      prepared.delete(file);
+      delete info.hash;
       throw new Error('The PC could not verify this file. Retry it or reselect the original.');
     } catch (err) {
       const retryable = err.name==='TypeError' || err.name==='AbortError' || [409,422].includes(err.code);
@@ -195,6 +227,7 @@ start.onclick = async () => {
     try {
       const result = await send(file);
       if (!result) break;
+      batch.confirmed += file.size;
       if (result === 'saved') saved++; else skipped++;
       el('bar').value = 1;
     } catch (err) {
@@ -202,6 +235,7 @@ start.onclick = async () => {
         el('notice').textContent = err.code ? err.message : 'Connection lost. Check your Wi-Fi and resume.';
         break;
       }
+      await notifyBatch(file,false);
       failures.push(file);
       const item = document.createElement('li');
       item.textContent = file.name+' — '+err.message;
@@ -212,6 +246,7 @@ start.onclick = async () => {
     queue.shift();
     counts();
   }
+  if (paused && queue.length && start.disabled) await notifyBatch(queue[0],true);
   running = false;
   start.disabled = false;
   choose.hidden = false;

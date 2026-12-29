@@ -27,6 +27,10 @@ Run `.\Update-and-Run.bat --download-only` to update without launching. Updates 
 
 Leave the PC pairing page open and look under **Incoming transfers**. You can refresh the page during a transfer.
 
+When you send multiple files, **Batch progress** appears above **Current file**. The upper bar counts bytes across your whole selection, including verified duplicates and the part of the current file already on disk. A large video advances the bar as it arrives. The file count increases only after the PC verifies each file. If any files fail, the batch stays below 100% until you retry them successfully.
+
+The batch estimate uses the current upload speed and the time taken to prepare, transfer and verify previous files. It adjusts as Rollsend identifies duplicates. Pausing keeps the totals and clears the estimate. Resuming or retrying files in the same selection keeps the original batch. Choosing a new selection starts a new batch, and Rollsend still checks for partial files on disk.
+
 - **Preparing on phone** means the phone is reading a large file to calculate its checksum. The PC can still show 0% while the phone's progress bar advances.
 - **Receiving** shows the filename, the amount on disk and the percentage of the file on this PC. Rollsend counts each 4 MiB piece after writing it to disk and includes bytes from a resumed transfer. Hover over the amounts to see exact byte counts.
 - **Transfer speed** averages recent writes to disk. **Est. time left** covers the remaining upload for the current file. It excludes phone preparation, verification and other files in the queue. The estimate updates as the connection changes and clears when the transfer stalls or finishes.
