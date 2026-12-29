@@ -50,6 +50,14 @@ func (l *transferLog) reset(version string) {
 	l.recent = nil
 }
 
+// Keep the other slot's latest receipt or partial in view while one slot
+// cycles through many short files. A new run has its own ID, even on resume.
+func (t transfer) companion(other transfer) bool {
+	a, b := t.Batch, other.Batch
+	return a != nil && b != nil && a.ID != "" && a.ID == b.ID && a.Slot != b.Slot &&
+		a.Total == b.Total && a.Size == b.Size
+}
+
 // Keep just the latest few files in memory, most recent activity first.
 // Only report bytes from a successful disk write or the receiver's resume check.
 func (l *transferLog) update(key string, m media, result reply) {
@@ -57,6 +65,12 @@ func (l *transferLog) update(key string, m media, result reply) {
 	defer l.mu.Unlock()
 	t := transfer{key: key, Name: m.Name, Size: m.Size}
 	for i, prev := range l.recent {
+		// A delayed, optional preparation notice must not displace a newer
+		// file in the same slot, even after a burst of small photos.
+		if b, p := m.batch, prev.Batch; result.Status == "preparing" && b != nil && p != nil &&
+			b.ID != "" && b.ID == p.ID && b.Slot == p.Slot && b.priorFiles() < p.priorFiles() {
+			return
+		}
 		if prev.key == key && prev.Size == m.Size {
 			// The optional preparation notice may arrive after the first check.
 			if result.Status == "preparing" && prev.Status != "paused" && prev.Status != "phoneError" && prev.Status != "corrupt" {
@@ -64,7 +78,8 @@ func (l *transferLog) update(key string, m media, result reply) {
 			}
 			// A phone-side error notice must not obscure a definitive PC result.
 			if (result.Status == "phoneError" || result.Status == "paused") &&
-				(prev.Status == "corrupt" || prev.Status == "saved" || prev.Status == "duplicate") {
+				(prev.Status == "corrupt" || prev.Status == "saved" || prev.Status == "duplicate" ||
+					prev.Status == "failed" || prev.Status == "unavailable") {
 				return
 			}
 			t = prev
@@ -84,6 +99,14 @@ func (l *transferLog) update(key string, m media, result reply) {
 		t.Received = result.Offset
 	}
 	t.updated = now
+	for i, prev := range l.recent {
+		if t.companion(prev) {
+			// Pin the peer before trimming the history.
+			copy(l.recent[1:i+1], l.recent[:i])
+			l.recent[0] = prev
+			break
+		}
+	}
 	l.recent = append([]transfer{t}, l.recent[:min(5, len(l.recent))]...)
 }
 
@@ -95,8 +118,14 @@ func (l *transferLog) snapshot() ([]transfer, string) {
 	for i := range out {
 		t := &out[i]
 		b := t.Batch
-		waitingForNext := i == 0 && b != nil && (t.Status == "saved" || t.Status == "duplicate") &&
-			b.Saved+b.Skipped+b.Failed+1 < b.Total
+		waitingForNext := false
+		if i == 0 && b != nil && (t.Status == "saved" || t.Status == "duplicate") {
+			known := b.priorFiles() + 1
+			if len(out) > 1 && t.companion(out[1]) {
+				known += out[1].Batch.priorFiles() + 1
+			}
+			waitingForNext = known < b.Total
+		}
 		if t.Status == "upload" || t.Status == "preparing" || waitingForNext {
 			t.IdleSeconds = int64(time.Since(t.updated) / time.Second)
 		}

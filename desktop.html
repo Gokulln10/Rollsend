@@ -31,21 +31,24 @@ p,footer,label,small,#history{color:#c0d5d2;font-size:14px}
 #batchEta{color:#195d45;font-size:15px}
 #batchCounts{margin-top:6px}
 #batchFailed{color:#954017;font-weight:650}
-#stage{color:#226640}
-#monitor.warning #stage,#monitor.warning #activity{color:#954017}
-#filename{font-size:clamp(21px,2.5vw,29px);line-height:1.25;letter-spacing:-.6px;margin:20px 0 14px;font-weight:650}
+.file+.file{margin-top:22px;padding-top:18px;border-top:1px solid #cdded1}
+.file+.file .filename{margin-top:10px}
+#batchSpeed{font-size:14px;color:#195d45;font-weight:600}
+.stage{color:#226640}
+.file.warning .stage,.file.warning .activity{color:#954017}
+.filename{font-size:clamp(21px,2.5vw,29px);line-height:1.25;letter-spacing:-.6px;margin:20px 0 14px;font-weight:650}
 progress{display:block;appearance:none;width:100%;height:12px;border:0;border-radius:9px;overflow:hidden;background:#d2e0d6;color:#16875d;margin-bottom:8px}
 progress::-webkit-progress-bar{background:#d2e0d6}
 progress::-webkit-progress-value{background:currentColor;border-radius:9px}
 progress::-moz-progress-bar{background:currentColor;border-radius:9px}
-#activity{margin-top:12px}
-#meter[hidden]+#activity{margin-top:0}
-#percent{font-weight:700}
-#metrics{margin:16px 0 0;padding-top:13px;border-top:1px solid #cdded1}
-#metrics:not([hidden]){display:grid;grid-template-columns:1fr 1fr;gap:14px}
-#metrics dt{display:flex;align-items:center;gap:6px;color:#42625d;font-size:14px}
-#metrics svg{color:#226640}
-#metrics dd{margin:3px 0 0;font-size:20px;font-weight:650;line-height:1.3}
+.activity{margin-top:12px}
+.meter[hidden]+.activity{margin-top:0}
+.percent{font-weight:700}
+.metrics{margin:16px 0 0;padding-top:13px;border-top:1px solid #cdded1}
+.metrics:not([hidden]){display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.metrics dt{display:flex;align-items:center;gap:6px;color:#42625d;font-size:14px}
+.metrics svg{color:#226640}
+.metrics dd{margin:3px 0 0;font-size:20px;font-weight:650;line-height:1.3}
 #active strong{color:#f6f9f1;margin-bottom:6px}
 #active span{display:block;color:#bcf485;font-size:16px;font-weight:600;margin-bottom:6px}
 label{display:block;color:#f6f9f1;font-weight:600;margin:18px 0 7px}
@@ -86,17 +89,18 @@ small{display:block;font-size:12px;user-select:all}
 {{if .Links}}
 <section id="monitor" aria-label="Transfer progress" data-destination="{{.Version}}">
 <div id="batch" hidden>
-<div class="line"><h2>Batch progress</h2><strong id="batchEta"></strong></div>
+<div class="line"><h2>Batch progress</h2><span id="batchSpeed"></span><strong id="batchEta"></strong></div>
 <progress id="batchBar" aria-label="Overall batch progress" max="100" value="0"></progress>
 <div class="line"><span id="batchBytes"></span><strong id="batchPercent"></strong></div>
 <p id="batchCounts"><strong id="batchFiles"></strong><span id="batchResults"></span><span id="batchFailed"></span></p>
 </div>
-<div class="line"><h2 id="fileHeading">Incoming transfers</h2><strong id="stage" role="status"></strong></div>
-<div id="filename">Waiting for files</div>
-<div id="meter" hidden>
+<div class="file">
+<div class="line"><h2 id="fileHeading">Incoming transfers</h2><strong id="stage" class="stage" role="status"></strong></div>
+<div id="filename" class="filename">Waiting for files</div>
+<div id="meter" class="meter" hidden>
 <progress id="received" aria-label="File data on this PC" max="1" value="0"></progress>
-<div class="line"><span id="bytes"></span><span id="percent"></span></div>
-<dl id="metrics" hidden>
+<div class="line"><span id="bytes"></span><span id="percent" class="percent"></span></div>
+<dl id="metrics" class="metrics" hidden>
 <div>
 <dt><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 19a10 10 0 1 1 18 0H3ZM12 15l5-6"/></svg>Transfer speed</dt>
 <dd id="speed"></dd>
@@ -107,7 +111,8 @@ small{display:block;font-size:12px;user-select:all}
 </div>
 </dl>
 </div>
-<p id="activity">Scan the QR code and start a transfer on your phone. Progress appears here as files arrive.</p>
+<p id="activity" class="activity">Scan the QR code and start a transfer on your phone. Progress appears here as files arrive.</p>
+</div>
 </section>
 {{end}}
 <form id="destination" method="post" action="{{.Key}}/folder">
@@ -226,32 +231,39 @@ function description(file) {
   }
 }
 
-function batchTime(file, complete, failed) {
-  const {Batch:b, Status, Size, Received, IdleSeconds} = file;
+// The receiver keeps the latest item from each slot at the front of the
+// snapshot. Each item includes receipts for earlier files on that slot only.
+const finished = f => ['saved','duplicate','phoneError','corrupt','failed','unavailable'].includes(f.Status);
+const receiving = f => f.Status==='upload' && f.IdleSeconds<waitSeconds;
+
+function batchTime(files, complete, failed, remaining, rate) {
   if (complete) return 'Batch complete';
-  if (Status === 'paused') return 'Batch paused';
-  if (failed || ['failed','unavailable'].includes(Status)) return 'Needs attention';
-  if (IdleSeconds >= (Status === 'preparing' ? 60 : waitSeconds)) return 'Waiting for data';
-  const current = Size-Received;
-  const later = b.Size-b.Confirmed-Size;
-  if (current+later === 0) return 'Finishing…';
-  // Use the current link speed for this upload, and measured end-to-end
-  // times (including preparation and verification) for the remaining files.
-  const rate = file.BytesPerSecond || b.Rate;
-  if (!rate) return 'Estimating…';
-  return 'Est. '+duration(current/rate + later/(b.Rate || rate))+' left';
+  if (files.some(f=>f.Status==='paused')) return 'Batch paused';
+  if (failed || files.some(f=>['failed','unavailable'].includes(f.Status))) return 'Needs attention';
+  const current = files.filter(f=>!finished(f));
+  if ((current.length ? current : files.slice(0,1)).every(f=>f.IdleSeconds >= (f.Status==='preparing' ? 60 : waitSeconds))) return 'Waiting for data';
+  if (!remaining) return 'Finishing…';
+  const activeBytes = current.reduce((n,f)=>n+f.Size-f.Received,0);
+  const average = Math.max(...files.map(f=>f.Batch.Rate));
+  if (!rate && !average) return 'Estimating…';
+  const seconds = activeBytes/(rate || average) + (remaining-activeBytes)/(average || rate);
+  return 'Est. '+duration(Math.max(0,seconds))+' left';
 }
-function renderBatch(file) {
-  const b = file.Batch;
+
+function renderBatch(files) {
+  const b = files[0].Batch;
   el('batch').hidden = !b;
-  el('fileHeading').textContent = b ? 'Current file' : 'Incoming transfers';
   if (!b) return;
-  const saved = b.Saved + Number(file.Status === 'saved');
-  const skipped = b.Skipped + Number(file.Status === 'duplicate');
-  const failed = b.Failed + Number(['corrupt','phoneError'].includes(file.Status));
+  let saved=0, skipped=0, failed=0, done=0, rate=0;
+  for (const file of files) {
+    saved += file.Batch.Saved + Number(file.Status === 'saved');
+    skipped += file.Batch.Skipped + Number(file.Status === 'duplicate');
+    failed += file.Batch.Failed + Number(['corrupt','phoneError'].includes(file.Status));
+    done += file.Batch.Confirmed + file.Received;
+    if (receiving(file)) rate += file.BytesPerSecond;
+  }
   const confirmed = saved+skipped;
   const complete = confirmed === b.Total;
-  const done = b.Confirmed + file.Received;
   // A final write is still subject to verification. Even a zero-byte failure
   // must keep the batch short of 100% until every file has a receipt.
   const percent = complete ? 100 : Math.min(99.9, Math.floor(1000*done/(b.Size || 1))/10);
@@ -261,27 +273,49 @@ function renderBatch(file) {
   el('batchFiles').textContent = confirmed+' of '+b.Total+' files confirmed';
   el('batchResults').textContent = ' · '+saved+' saved · '+skipped+' skipped';
   el('batchFailed').textContent = failed ? ' · '+failed+' failed' : '';
-  el('batchEta').textContent = batchTime(file, complete, failed);
+  el('batchSpeed').textContent = files.filter(receiving).length>1 && rate ? size(Math.round(rate))+'/s combined' : '';
+  el('batchEta').textContent = batchTime(files,complete,failed,b.Size-done,rate);
 }
-function render([file, ...recent]) {
-  if (!file) return;
-  renderBatch(file);
+
+const primary = document.querySelector('.file');
+const secondary = primary?.cloneNode(true);
+if (secondary) {
+  for (const node of secondary.querySelectorAll('[id]')) node.id += '2';
+  secondary.hidden = true;
+  primary.after(secondary);
+}
+
+function renderFile(file, index, multiple) {
+  const field = id=>el(id+(index ? '2' : ''));
   const {Status, Size, Received, BytesPerSecond} = file;
-  const stalled = Status === 'upload' && file.IdleSeconds >= waitSeconds;
-  el('monitor').classList.toggle('warning', stalled || ['corrupt','failed','unavailable','phoneError'].includes(Status));
-  if (el('stage').textContent !== stage(file)) el('stage').textContent = stage(file);
-  el('filename').textContent = file.Name || 'Incoming file';
-  el('activity').textContent = description(file);
-  el('meter').hidden = !['preparing','upload','verifying','saved'].includes(Status) && !(Status === 'paused' && Received);
-  el('received').max = Size;
-  el('received').value = Received;
-  el('bytes').textContent = size(Received)+' of '+size(Size)+(Status === 'preparing' ? ' received' : ' on disk');
-  el('bytes').title = Received.toLocaleString()+' of '+Size.toLocaleString()+' bytes';
-  el('percent').textContent = Received === Size && Status !== 'saved' ? '' : Math.floor(1000*Received/Size)/10+'%';
-  el('metrics').hidden = Status !== 'upload' || Received >= Size;
+  const stalled = Status === 'upload' && !receiving(file);
+  (index ? secondary : primary).classList.toggle('warning', stalled || ['corrupt','failed','unavailable','phoneError'].includes(Status));
+  field('fileHeading').textContent = multiple ? 'Transfer '+(index+1) : file.Batch ? 'Current file' : 'Incoming transfers';
+  if (field('stage').textContent !== stage(file)) field('stage').textContent = stage(file);
+  field('filename').textContent = file.Name || 'Incoming file';
+  field('activity').textContent = description(file);
+  field('meter').hidden = !['preparing','upload','verifying','saved'].includes(Status) && !(Status === 'paused' && Received);
+  field('received').max = Size;
+  field('received').value = Received;
+  field('bytes').textContent = size(Received)+' of '+size(Size)+(Status === 'preparing' ? ' received' : ' on disk');
+  field('bytes').title = Received.toLocaleString()+' of '+Size.toLocaleString()+' bytes';
+  field('percent').textContent = Received === Size && Status !== 'saved' ? '' : Math.floor(1000*Received/Size)/10+'%';
+  field('metrics').hidden = Status !== 'upload' || Received >= Size;
   const measuring = BytesPerSecond > 0 && !stalled;
-  el('speed').textContent = measuring ? size(Math.round(BytesPerSecond))+'/s' : stalled ? '—' : 'Measuring…';
-  el('eta').textContent = measuring ? duration((Size-Received)/BytesPerSecond) : '—';
+  field('speed').textContent = measuring ? size(Math.round(BytesPerSecond))+'/s' : stalled ? '—' : 'Measuring…';
+  field('eta').textContent = measuring ? duration((Size-Received)/BytesPerSecond) : '—';
+}
+function render(files) {
+  if (!files.length) return;
+  const first = files[0], second = files[1];
+  const pair = first.Batch?.ID && first.Batch.ID===second?.Batch?.ID && first.Batch.Slot!==second.Batch.Slot;
+  const batch = pair ? [first,second] : [first];
+  renderBatch(batch);
+  const visible = batch.filter(f=>!finished(f)).sort((a,b)=>a.Batch.Slot-b.Batch.Slot);
+  if (!visible.length) visible.push(first);
+  secondary.hidden = visible.length<2;
+  visible.forEach((f,i)=>renderFile(f,i,visible.length>1));
+  const recent = files.filter(f=>!visible.includes(f));
   el('recent').hidden = !recent.length;
   el('history').replaceChildren(...recent.map(item => {
     const row = document.createElement('li');
@@ -314,7 +348,8 @@ async function refresh() {
     if (online.textContent !== 'Receiver online') online.textContent = 'Receiver online';
     online.classList.remove('offline');
   } catch {
-    el('metrics').hidden = true;
+    el('metrics').hidden = el('metrics2').hidden = true;
+    el('batchSpeed').textContent = '';
     el('batchEta').textContent = 'Offline';
     previous = '';
     if (!online.classList.contains('offline')) {

@@ -8,33 +8,35 @@ const phoneZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const hashBlockSize = 4 * 1024 * 1024;
 const reconnectDelays = [1000, 2000, 4000];
 let queue = [], running = false, paused = false, saved = 0, skipped = 0, failures = [];
-let batch;
+let batch, slots = [];
 let destination = '';
 const size = n => n >= 1e9 ? (n / 1e9).toFixed(2)+' GB' : (n / 1e6).toFixed(1)+' MB';
 const prepared = new WeakMap();
+const sending = new Map();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const identifier = () => crypto.getRandomValues(new Uint32Array(4)).join('-');
 
 function fileInfo(file) {
   if (!prepared.has(file)) {
-    prepared.set(file,{transfer:crypto.getRandomValues(new Uint32Array(4)).join('-')});
+    prepared.set(file,{transfer:identifier()});
   }
   return prepared.get(file);
 }
 
-function showPreparation(file, read) {
-  el('bar').value = 0.5 * read / file.size;
-  el('detail').textContent = read
+function showPreparation({file,bar,detail}, read) {
+  bar.value = 0.5 * read / file.size;
+  detail.textContent = read
     ? 'Preparing on phone · '+size(read)+' of '+size(file.size)+' read'
     : 'Preparing '+size(file.size)+' on your phone…';
 }
 
-// Reuse one worker for a run. Only send() can advance the queue or contact
-// the PC. A speculative read has no effect on receipts or batch counters.
-let worker, pending;
+// Both upload slots share one worker and at most one extra prepared file.
+let worker, pending, nextFile;
 function stopPreparation() {
   worker?.terminate();
   worker = null;
   pending?.finish();
+  nextFile = null;
   el('next').textContent = '';
 }
 
@@ -73,8 +75,8 @@ function prepareNext(file) {
       } else {
         watch();
       }
-      if (queue[0] === file) {
-        showPreparation(file,data.read);
+      if (job.slot) {
+        showPreparation(job.slot,data.read);
       } else {
         el('next').textContent = data.hash ? 'Ready next · '+file.name
           : 'Preparing next · '+file.name+' · '+Math.floor(100*data.read/file.size)+'%';
@@ -82,44 +84,47 @@ function prepareNext(file) {
     };
     watch();
     worker.postMessage({file,hashBlockSize});
+    nextFile = file;
     el('next').textContent = 'Preparing next · '+file.name;
   } catch {
     fallback();
   }
 }
 
-// Each request describes the selection before the current file. Absolute
-// counts survive retries and don't require the PC to keep a whole manifest.
-function batchSummary() {
+// Each slot reports only its own preceding receipts. The other slot may
+// finish many files during one long upload. Use wall time for their joint rate.
+function batchSummary(slot) {
+  const elapsed = batch.elapsed + performance.now() - batch.started;
   return JSON.stringify({
-    Total:batch.total, Size:batch.size, Confirmed:batch.confirmed,
-    Saved:saved, Skipped:skipped, Failed:failures.length,
-    Rate:batch.elapsed ? Math.round(1000*batch.measured/batch.elapsed) : 0
+    ID:batch.id, Slot:slot.index, Total:batch.total, Size:batch.size,
+    Confirmed:slot.confirmed, Saved:slot.saved, Skipped:slot.skipped, Failed:slot.failed,
+    Rate:elapsed ? Math.round(1000*batch.measured/elapsed) : 0
   });
 }
 
-function requestHeaders(transfer) {
+function requestHeaders(slot) {
   const headers = {Authorization:'Bearer '+token,'X-Rollsend-Destination':destination};
-  if (transfer) headers['X-Rollsend-Transfer'] = transfer;
-  if (transfer && batch.total>1) headers['X-Rollsend-Batch'] = batchSummary();
+  if (slot) headers['X-Rollsend-Transfer'] = fileInfo(slot.file).transfer;
+  if (slot && batch.total>1) headers['X-Rollsend-Batch'] = batchSummary(slot);
   return headers;
 }
 
-async function post(path, body, transfer) {
+async function post(path, body, slot) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), path==='batch' ? 1500 : 180000);
   try {
-    const res = await fetch('/api/'+path, {method:'POST',headers:requestHeaders(transfer),body,signal:controller.signal});
+    const res = await fetch('/api/'+path, {method:'POST',headers:requestHeaders(slot),body,signal:controller.signal});
     if (!res.ok) throw Object.assign(new Error(await res.text()), {code:res.status});
     return res.status === 204 ? null : await res.json();
   } finally { clearTimeout(timeout); }
 }
 
 // A pause or a local file read failure can happen before the first upload request.
-async function notifyBatch(file, paused) {
+async function notifyBatch(slot, paused) {
   if (batch.total<2 && !paused) return;
+  const {file} = slot;
   const body = JSON.stringify({Name:file.name,Size:file.size,Paused:paused});
-  await post('batch',body,fileInfo(file).transfer).catch(()=>{});
+  await post('batch',body,slot).catch(()=>{});
 }
 
 async function pair() {
@@ -140,6 +145,7 @@ files.onchange = () => {
   if (!files.files.length) return;
   stopPreparation();
   queue = Array.from(files.files);
+  el('mode').hidden = queue.length < 2;
   batch = {total:queue.length, size:queue.reduce((n,f)=>n+f.size,0), confirmed:0, measured:0, elapsed:0};
   failures = [];
   saved = skipped = 0;
@@ -191,12 +197,12 @@ function recordLocation(result) {
 
 // XHR reports upload progress for a native File/Blob body. It may have sent
 // more than the PC saved, so only a fresh /check can supply a resume offset.
-let activeUpload;
-async function upload(file, offset, info, retry) {
+async function upload(slot, offset, info, retry) {
+  const {file,bar,detail} = slot;
   const params = new URLSearchParams({hash:info.hash,size:file.size,offset,name:file.name,zone:phoneZone || ''});
   const xhr = new XMLHttpRequest();
   xhr.open('POST','/api/upload?'+params);
-  for (const [key,value] of Object.entries(requestHeaders(info.transfer))) xhr.setRequestHeader(key,value);
+  for (const [key,value] of Object.entries(requestHeaders(slot))) xhr.setRequestHeader(key,value);
   xhr.setRequestHeader('Content-Type','application/octet-stream');
   let timer;
   const watch = ()=>{
@@ -207,11 +213,11 @@ async function upload(file, offset, info, retry) {
   const progress = loaded=>{
     watch();
     const sent = Math.min(file.size,offset+loaded);
-    el('bar').value = 0.5 + 0.49 * sent / file.size;
-    el('detail').textContent = sent===file.size ? 'Waiting for PC verification…'
+    bar.value = 0.5 + 0.49 * sent / file.size;
+    detail.textContent = sent===file.size ? 'Waiting for PC verification…'
       : (retry ? 'Retrying after checksum mismatch' : 'Sending to PC')+' · '+size(sent)+' of '+total+' sent';
   };
-  activeUpload = xhr;
+  slot.xhr = xhr;
   try {
     return await new Promise((resolve,reject)=>{
       xhr.upload.onprogress = e=>progress(e.loaded);
@@ -231,31 +237,34 @@ async function upload(file, offset, info, retry) {
     });
   } finally {
     clearTimeout(timer);
-    activeUpload = null;
+    slot.xhr = null;
   }
 }
 
-async function send(file) {
-  const bar = el('bar');
-  const detail = el('detail');
-  el('next').textContent = '';
+async function send(slot) {
+  const {file,bar,detail} = slot;
+  if (file === nextFile) {
+    nextFile = null;
+    el('next').textContent = '';
+  }
   if (!file.size) throw new Error('Empty file');
   // Preparation and transmission each process the whole file. Keep one
   // progress bar across both passes and reserve completion for a PC receipt.
   const info = fileInfo(file);
-  const started = performance.now();
   const fresh = !info.attempted;
   info.attempted = true;
-  const {transfer} = info;
   if (!info.hash) {
     const job = pending?.file === file ? pending : null;
-    showPreparation(file,job?.read || 0);
+    showPreparation(slot,job?.read || 0);
     // Help the PC explain the wait for large videos. Uploads never depend
     // on this optional notice or count it as received file data.
     if (file.size > hashBlockSize) {
-      post('prepare',JSON.stringify({Name:file.name,Size:file.size}),transfer).catch(()=>{});
+      post('prepare',JSON.stringify({Name:file.name,Size:file.size}),slot).catch(()=>{});
     }
-    if (job) await job.ready;
+    if (job) {
+      job.slot = slot;
+      await job.ready;
+    }
     if (paused) return;
   }
   if (!info.hash) {
@@ -264,31 +273,45 @@ async function send(file) {
       if (paused) return;
       const bytes = await readPiece(file,pos);
       hash.update(new Uint8Array(bytes));
-      showPreparation(file,pos + bytes.byteLength);
+      showPreparation(slot,pos + bytes.byteLength);
     }
     info.hash = hash.hex();
   }
   if (paused) return;
   bar.value = 0.5;
-  prepareNext(queue[1]);
+  prepareNext(queue[0]);
+  // Equal files share a partial on the PC. Let its owner finish, then ask
+  // the PC to verify the duplicate, including after an interrupted upload.
+  const key = info.hash;
+  if (sending.has(key)) {
+    detail.textContent = 'Waiting for an identical file…';
+    await sending.get(key).catch(()=>{});
+    if (paused) return;
+  }
+  const result = transferFile(slot, info, fresh);
+  sending.set(key,result);
+  try {
+    return await result;
+  } finally {
+    sending.delete(key);
+  }
+}
+
+async function transferFile(slot, info, fresh) {
+  const {file,bar,detail} = slot;
   const meta = JSON.stringify({Name:file.name,Size:file.size,Hash:info.hash,TimeZone:phoneZone});
   detail.textContent = 'Checking for a copy on your PC…';
   let reconnects = 0, retrying = false;
   while (!paused) {
     try {
-      let result = await post('check',meta,transfer);
+      let result = await post('check',meta,slot);
       const fromStart = fresh && !reconnects && !retrying && result.Offset===0;
       if (result.Status === 'upload') {
         if (paused) return;
-        result = await upload(file,result.Offset,info,retrying);
+        result = await upload(slot,result.Offset,info,retrying);
       }
       if (result.Status === 'saved' || result.Status === 'duplicate') {
-        // Count only time spent at the front of the queue. Preparation that
-        // overlapped the previous upload was already included in its timing.
-        if (fromStart && result.Status==='saved') {
-          batch.measured += file.size;
-          batch.elapsed += performance.now()-started;
-        }
+        if (fromStart && result.Status==='saved') batch.measured += file.size;
         recordLocation(result);
         return result.Status;
       }
@@ -313,13 +336,61 @@ async function send(file) {
   }
 }
 
+function pauseAll() {
+  paused = true;
+  start.disabled = true;
+  start.textContent = 'Pausing…';
+  for (const slot of slots) slot.xhr?.abort();
+  stopPreparation();
+}
+
+// Claim one file synchronously before awaiting anything. A slot retains its
+// current file on pause, so only unconfirmed work returns to the queue.
+async function runSlot(slot) {
+  while (queue.length && !paused) {
+    const file = slot.file = queue.shift();
+    slot.summary.textContent = file.name;
+    slot.bar.value = 0;
+    try {
+      const result = await send(slot);
+      if (!result) break;
+      batch.confirmed += file.size;
+      slot.confirmed += file.size;
+      if (result === 'saved') {
+        saved++;
+        slot.saved++;
+        slot.detail.textContent = 'Saved on PC';
+      } else {
+        skipped++;
+        slot.skipped++;
+        slot.detail.textContent = 'Already on PC';
+      }
+      slot.bar.value = 1;
+    } catch (err) {
+      if (paused) break;
+      if (err.name==='TypeError' || [401,412,507].includes(err.code) || err.name==='AbortError') {
+        el('notice').textContent = err.code ? err.message : 'Connection lost. Check your Wi-Fi and resume.';
+        pauseAll();
+        break;
+      }
+      await notifyBatch(slot,false);
+      slot.failed++;
+      failures.push(file);
+      slot.detail.textContent = 'Needs attention';
+      const item = document.createElement('li');
+      item.textContent = file.name+' — '+err.message;
+      el('list').append(item);
+      el('errors').hidden = false;
+      el('errors').open = true;
+    }
+    slot.file = null;
+    counts();
+  }
+}
+
 start.onclick = async () => {
   if (running) {
-    paused = true;
-    activeUpload?.abort();
-    stopPreparation();
-    start.disabled = true;
-    start.textContent = 'Pausing…';
+    pauseAll();
     return;
   }
   if (!queue.length) {
@@ -327,13 +398,24 @@ start.onclick = async () => {
     failures = [];
     el('errors').hidden = true;
     el('list').replaceChildren();
+    counts();
   }
+  const parallel = queue.length>1 && el('parallel').checked;
+  el('mode').hidden = true;
+  el('second').hidden = !parallel;
   el('bar').hidden = false;
   running = true;
   paused = false;
   choose.hidden = true;
   el('notice').textContent = '';
   start.textContent = 'Pause';
+  // A resume gets a new run ID. Count all earlier receipts exactly once,
+  // even if the user switches between parallel and sequential uploads.
+  batch.id = identifier();
+  slots = [{index:0,summary:el('summary'),detail:el('detail'),bar:el('bar'),
+    confirmed:batch.confirmed,saved,skipped,failed:failures.length}];
+  if (parallel) slots.push({index:1,summary:el('summary2'),detail:el('detail2'),bar:el('bar2'),
+    confirmed:0,saved:0,skipped:0,failed:0});
   // Pin the folder for this batch. A change requires an explicit resume.
   try {
     destination = await post('pair');
@@ -341,39 +423,26 @@ start.onclick = async () => {
     paused = true;
     el('notice').textContent = err.code ? err.message : 'Check your Wi-Fi and resume.';
   }
-  while (queue.length && !paused) {
-    const file = queue[0];
-    el('summary').textContent = file.name;
-    try {
-      const result = await send(file);
-      if (!result) break;
-      batch.confirmed += file.size;
-      if (result === 'saved') saved++; else skipped++;
-      el('bar').value = 1;
-    } catch (err) {
-      if (!err.code && err.name === 'TypeError' || [401,412,507].includes(err.code) || err.name==='AbortError') {
-        el('notice').textContent = err.code ? err.message : 'Connection lost. Check your Wi-Fi and resume.';
-        break;
-      }
-      await notifyBatch(file,false);
-      failures.push(file);
-      const item = document.createElement('li');
-      item.textContent = file.name+' — '+err.message;
-      el('list').append(item);
-      el('errors').hidden = false;
-      el('errors').open = true;
-    }
-    queue.shift();
-    counts();
+  if (!paused) {
+    batch.started = performance.now();
+    if (parallel) prepareNext(queue[1]);
+    await Promise.all(slots.map(runSlot));
+    stopPreparation();
+    const interrupted = slots.filter(slot=>slot.file);
+    queue.unshift(...interrupted.map(slot=>slot.file));
+    await Promise.all(interrupted.map(slot=>notifyBatch(slot,true)));
+    batch.elapsed += performance.now()-batch.started;
   }
-  stopPreparation();
-  if (paused && queue.length && start.disabled) await notifyBatch(queue[0],true);
+  slots = [];
   running = false;
   start.disabled = false;
   choose.hidden = false;
+  el('second').hidden = true;
+  el('mode').hidden = (queue.length || failures.length)<2;
   if (queue.length) {
     el('summary').textContent = 'Paused';
     el('detail').textContent = queue.length+' remaining';
+    el('bar').hidden = parallel;
     start.textContent = 'Resume';
   } else {
     el('summary').textContent = failures.length ? 'Some files need attention' : 'Transfer complete';

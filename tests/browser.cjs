@@ -70,6 +70,7 @@ async function main(){
  other.write('other',8);
  const choose=async files=>{
  await page.locator('#files').setInputFiles(files);
+ if(files.length>1) await page.locator('#parallel').uncheck();
  await page.locator('#start').click();
  };
  await page.route('**/api/upload?*',async route=>{

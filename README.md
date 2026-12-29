@@ -20,14 +20,14 @@ Run `.\Update-and-Run.bat --download-only` to update without launching. Updates 
 2. Leave the console running. The pairing page opens in the default PC browser. If it doesn't, copy the local address printed in the console into that browser.
 3. Click **Choose folder…** on the PC and confirm the folder in Windows. Rollsend immediately activates and remembers that folder. If you type or paste a path instead, click **Save**. Check the path under **Saving photos and videos to** before scanning. The initial folder is `%USERPROFILE%\Pictures\Rollsend`. If your saved drive is disconnected, select an available folder to restore the QR code.
 4. Connect the phone to the same home network. The PC can use Ethernet. Scan the QR code with your phone camera. If several codes appear, pick the one matching your PC's Wi-Fi or Ethernet IPv4 address. You can check this with ipconfig.
-5. Tap **Select photos & videos**, choose a small test batch, then tap **Start transfer**. Keep the browser in front, the phone unlocked and the PC awake. Check that a photo and a video open on the PC before sending a large batch.
+5. Tap **Select photos & videos** and choose a small test batch. **Upload two files at once** is enabled for multiple files. Uncheck it for sequential uploads. Tap **Start transfer** and keep the browser in front, the phone unlocked and the PC awake. Check that a photo and a video open on the PC before sending a large batch.
 6. Open the selected folder in File Explorer to see your files. The phone shows the confirmed path within that folder. For a batch, expand **File locations on PC**. The console lists full paths for saved files and duplicates. Close the console or press Ctrl+C to stop accepting uploads and invalidate the QR link.
 
 ## Watch a video arrive on the PC
 
 Leave the PC pairing page open and look under **Incoming transfers**. You can refresh the page during a transfer.
 
-When you send multiple files, **Batch progress** appears above **Current file**. The upper bar counts bytes across your whole selection, including verified duplicates and the part of the current file already on disk. A large video advances the bar as it arrives. The file count increases only after the PC verifies each file. If any files fail, the batch stays below 100% until you retry them successfully.
+When you send multiple files, **Batch progress** appears above the active transfers. Each file has its own progress, transfer speed and estimated time left. When both files are arriving, the PC also shows their combined speed. The upper bar counts bytes across your whole selection, including verified duplicates and the parts of both files already on disk. The file count increases only after the PC verifies each file. If any files fail, the batch stays below 100% until you retry them successfully.
 
 The batch estimate uses the current upload speed and the time taken to prepare, transfer and verify previous files. Preparation that overlaps an earlier upload counts only once. The estimate adjusts as Rollsend identifies duplicates. Pausing keeps the totals and clears the estimate. Resuming or retrying files in the same selection keeps the original batch. Choosing a new selection starts a new batch, and Rollsend still checks for partial files on disk.
 
@@ -50,11 +50,15 @@ New photos and videos go into subfolders of the location you choose. For example
 
 ## Large transfers and recovery
 
-Rollsend sends one file at a time in selection order. The phone calculates one SHA-256 checksum per file, reading 4 MiB at a time to limit memory use. It can prepare the next file while the current upload runs. **Preparing next** and **Ready next** show that work on the phone.
+Rollsend can stream two different files at once. As soon as one finishes, the next file can start. Files may finish in a different order from your selection. If two selected files are identical, the second waits for the first to finish before checking for a saved copy.
+
+Parallel uploads can help when one transfer leaves bandwidth available. A single video still uses one stream. If your Wi-Fi is already busy or the phone gets warm, tap **Pause**, uncheck **Upload two files at once** and tap **Resume**. To compare speeds, use similar batches of new files or separate empty destination folders so duplicate detection doesn't skip the second run.
+
+The phone calculates one SHA-256 checksum per file, reading 4 MiB at a time to limit memory use. It can prepare the next file while uploads run. **Preparing next** and **Ready next** show that work on the phone.
 
 The first half of the phone's progress bar covers preparation. A file prepared ahead can start at 50%. After checking for a duplicate, the browser streams the file to the PC in one upload request. The second half of the bar tracks bytes sent. It reaches 100% when the PC confirms **Saved on PC** or **Already on PC**.
 
-- **Pause** stops the upload and background preparation. Tap **Resume** to send just the bytes the PC still needs. The PC keeps unfinished files in the selected folder's `.rollsend` subfolder and flushes writes to disk every 64 MiB and when the stream ends.
+- **Pause** stops both uploads and background preparation. Tap **Resume** to send just the bytes the PC still needs for each file. The PC keeps unfinished files in the selected folder's `.rollsend` subfolder and flushes writes to disk every 64 MiB and when each stream ends.
 - If Wi-Fi drops, the phone tries to reconnect up to three times. Each time, it checks how many bytes the PC has before sending more. If the PC saved the file but the reply was lost, the phone can confirm the saved copy without sending it again.
 - The PC checks the complete file against the phone's checksum before saving it. If verification fails, the PC discards the bad copy and the phone automatically resends the entire file once. A second mismatch leaves the file under **Retry failed files**. Check that the original is available locally on the phone before retrying.
 - After closing the tab or restarting Rollsend, scan the current QR code and reselect the same files. Keep the same destination to resume partial uploads, including those from earlier versions.
@@ -100,3 +104,8 @@ To test large transfers locally, run `ROLLSEND_LARGE_TEST=1 go test ./...`. The 
 Add `TEST_PIPELINE=1` to either browser command to hold the first file mid-upload, check that the next video finishes preparing locally, and verify all three files arrive in order with identical bytes.
 
 Use `TEST_RECOVERY=1` to interrupt a video with a damaged prefix, verify the exact resume offset and check that the browser resends the whole file after the checksum mismatch.
+
+The parallel upload tests hold two requests open, pause both, resume from different offsets and verify progress as the files finish out of order. They also cover simultaneous duplicates and a checksum retry alongside a successful upload.
+
+    NODE_PATH="$PWD/.build/node_modules" node tests/parallel.cjs chrome
+    NODE_PATH="$PWD/.build/node_modules" node tests/parallel.cjs webkit

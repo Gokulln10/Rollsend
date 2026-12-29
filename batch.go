@@ -8,8 +8,14 @@ import (
 // The sender knows the selection and previous results. The PC supplies the
 // current file's offset and outcome. This metadata is only used for display.
 type batchProgress struct {
+	ID                            string
+	Slot                          int
 	Total, Saved, Skipped, Failed int64
 	Size, Confirmed, Rate         int64
+}
+
+func (b batchProgress) priorFiles() int64 {
+	return b.Saved + b.Skipped + b.Failed
 }
 
 func readBatch(r *http.Request, size int64) *batchProgress {
@@ -17,10 +23,11 @@ func readBatch(r *http.Request, size int64) *batchProgress {
 	var b batchProgress
 	const maxSafe = 1<<53 - 1 // largest exact integer in the browser
 	if value == "" || len(value) > 512 || json.Unmarshal([]byte(value), &b) != nil ||
+		len(b.ID) > 48 || b.Slot < 0 || b.Slot > 1 || b.Slot == 1 && b.ID == "" ||
 		b.Total < 2 || b.Total > 1<<31 || b.Size < size || b.Size > maxSafe ||
 		b.Confirmed < 0 || b.Confirmed > b.Size-size || b.Rate < 0 || b.Rate > maxSafe ||
 		min(b.Saved, b.Skipped, b.Failed) < 0 || max(b.Saved, b.Skipped, b.Failed) >= b.Total ||
-		b.Saved+b.Skipped+b.Failed >= b.Total {
+		b.priorFiles() >= b.Total {
 		return nil
 	}
 	return &b

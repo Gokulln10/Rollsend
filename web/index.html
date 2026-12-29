@@ -12,9 +12,15 @@
 <h2 id="summary">Ready when you are</h2>
 <div id="detail">Identical files will be skipped.</div>
 <input hidden type="file" multiple accept="image/*,video/*" id="files">
+<label id="mode" hidden><input type="checkbox" id="parallel" checked>Upload two files at once</label>
 <button disabled id="choose">Select photos &amp; videos</button>
 <div id="transfer" hidden>
-<progress max="1" value="0" id="bar"></progress>
+<progress max="1" value="0" id="bar" aria-labelledby="summary"></progress>
+<div id="second" hidden>
+<h2 id="summary2"></h2>
+<div id="detail2"></div>
+<progress max="1" value="0" id="bar2" aria-labelledby="summary2"></progress>
+</div>
 <div id="counts" aria-live="polite"></div>
 <div id="next"></div>
 <button id="start">Start transfer</button>

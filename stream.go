@@ -6,30 +6,34 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 )
 
 // One owner per partial file. Changes to the destination, pause and reconnect
 // can interrupt a blocked read without waiting for a dead Wi-Fi connection.
 type uploadStream struct {
+	mu      sync.Mutex
 	key     string
 	control *http.ResponseController
 	stopped bool
 }
 
 func (u *uploadStream) stop() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
 	u.stopped = true
 	u.control.SetReadDeadline(time.Now())
 }
 
-func (s *receiver) readBlock(body io.Reader, buf []byte) (int, error) {
-	s.mu.Unlock()
-	defer s.mu.Lock()
+func (u *uploadStream) readBlock(body io.Reader, buf []byte) (int, error) {
+	u.mu.Unlock()
+	defer u.mu.Lock()
 	return io.ReadFull(body, buf)
 }
 
-// Called with s.mu held. Only release it for network reads. The reservation
-// keeps another request from checking or appending to an open partial file.
+// Called with s.mu held. Reserve the partial before releasing the receiver
+// lock so unrelated streams can write while another file syncs or verifies.
 func (s *receiver) receive(w http.ResponseWriter, r *http.Request, root *os.Root, part string, m media, key string, offset int64) (status int, err error) {
 	const storage = http.StatusInsufficientStorage
 	flags := os.O_WRONLY
@@ -62,13 +66,20 @@ func (s *receiver) receive(w http.ResponseWriter, r *http.Request, root *os.Root
 	u := &uploadStream{key: key, control: http.NewResponseController(w)}
 	s.active[part] = u
 	defer delete(s.active, part)
+	// Folder changes and pauses take s.mu before u.mu. Drop the stream lock
+	// before reacquiring s.mu to close the file and publish the result.
+	u.mu.Lock()
+	s.mu.Unlock()
+	defer s.mu.Lock()
+	defer u.mu.Unlock()
+
 	buf := make([]byte, min(m.Size-offset, 256<<10))
 	lastSync, reported := offset, offset
 	lastUpdate := time.Now()
 	for offset < m.Size {
 		// Renew the body deadline so even an hours-long upload can progress.
 		u.control.SetReadDeadline(time.Now().Add(2 * time.Minute))
-		n, readErr := s.readBlock(r.Body, buf[:min(int64(len(buf)), m.Size-offset)])
+		n, readErr := u.readBlock(r.Body, buf[:min(int64(len(buf)), m.Size-offset)])
 		if u.stopped {
 			break
 		}

@@ -57,6 +57,11 @@ func TestBatchNotices(t *testing.T) {
 	invalid = b
 	invalid.Failed++
 	send(s.token, s.version, invalid, 400)
+	invalid = b
+	invalid.Slot = 1
+	send(s.token, s.version, invalid, 400)
+	invalid.ID, invalid.Slot = "batch", 2
+	send(s.token, s.version, invalid, 400)
 	if len(desktopProgress(t, desk)) != 0 {
 		t.Fatal("invalid notice affected progress")
 	}
@@ -144,6 +149,67 @@ func TestPrivateProgress(t *testing.T) {
 	}
 	if len(desktopProgress(t, desk)) != 0 {
 		t.Fatal("history followed the user into another folder")
+	}
+}
+
+func TestParallelUploads(t *testing.T) {
+	s := receiver{token: token()}
+	if err := s.setFolder(t.TempDir(), ""); err != nil {
+		t.Fatal(err)
+	}
+	h := s.handler()
+	const size = 2 << 20
+	const prefix = 1<<20 + 1
+	var finish [2]func()
+	for i := range finish {
+		data := bytes.Repeat([]byte{byte(i + 1)}, size)
+		body, writer := io.Pipe()
+		defer writer.Close()
+		endpoint := fmt.Sprintf("/api/upload?name=clip.mov&hash=%x&size=%d&offset=0", sha256.Sum256(data), size)
+		req := httptest.NewRequest("POST", endpoint, body)
+		req.ContentLength = size
+		b, _ := json.Marshal(batchProgress{ID: "run", Slot: i, Total: 2, Size: 2 * size})
+		req.Header.Set("Authorization", "Bearer "+s.token)
+		req.Header.Set("X-Rollsend-Transfer", fmt.Sprint(i))
+		req.Header.Set("X-Rollsend-Destination", s.version)
+		req.Header.Set("X-Rollsend-Batch", string(b))
+		w := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer body.Close()
+			h.ServeHTTP(w, req)
+		}()
+		if _, err := writer.Write(data[:prefix]); err != nil {
+			t.Fatal(err)
+		}
+		finish[i] = func() {
+			t.Helper()
+			if _, err := writer.Write(data[prefix:]); err != nil {
+				t.Fatal(err)
+			}
+			writer.Close()
+			<-done
+			var result reply
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Status != "saved" {
+				t.Fatalf("upload %d: %d %s", i, w.Code, w.Body)
+			}
+			saved, err := os.ReadFile(filepath.Join(s.folder, filepath.FromSlash(result.Name)))
+			if err != nil || !bytes.Equal(saved, data) {
+				t.Fatalf("upload %d saved incorrect data: %v", i, err)
+			}
+		}
+	}
+	files, _ := s.progress.snapshot()
+	if len(files) != 2 || !files[0].companion(files[1]) || files[0].Received != 1<<20 || files[1].Received != 1<<20 {
+		t.Fatalf("missing concurrent streams: %+v", files)
+	}
+	// Same name, different contents. The second upload finishes first.
+	finish[1]()
+	finish[0]()
+	files, _ = s.progress.snapshot()
+	if len(files) != 2 || files[0].Path != undated+"/clip (1).mov" || files[1].Path != undated+"/clip.mov" {
+		t.Fatalf("concurrent file collision: %+v", files)
 	}
 }
 

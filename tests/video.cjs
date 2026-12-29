@@ -66,6 +66,7 @@ async function pipeline(page,desk,link) {
     };
   });
   await page.locator('#files').setInputFiles([first,file,last]);
+  await page.locator('#parallel').uncheck();
   let release;
   const gate=new Promise(resolve=>{release=resolve;});
   link.plan=params=>params.get('name')==='first.mov' ? {at:4194304,wait:gate} : null;
