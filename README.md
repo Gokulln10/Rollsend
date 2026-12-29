@@ -29,6 +29,7 @@ Leave the PC pairing page open and look under **Incoming transfers**. You can re
 
 - **Preparing on phone** means the phone is reading a large file to calculate its checksum. The PC can still show 0% while the phone's progress bar advances.
 - **Receiving** shows the filename, the amount on disk and the percentage of the file on this PC. Rollsend counts each 4 MiB piece after writing it to disk and includes bytes from a resumed transfer. Hover over the amounts to see exact byte counts.
+- **Transfer speed** averages recent writes to disk. **Est. time left** covers the remaining upload for the current file. It excludes phone preparation, verification and other files in the queue. The estimate updates as the connection changes and clears when the transfer stalls or finishes.
 - **Waiting for data** appears after 12 seconds without a new piece during upload. Check that the phone is unlocked, Rollsend is in the foreground and Wi-Fi is connected. Tap **Resume** on the phone if paused.
 - **Verifying on PC** means all bytes have arrived. Wait for **Saved** and the path inside your selected folder. **Already on PC** shows the location of a verified existing copy.
 

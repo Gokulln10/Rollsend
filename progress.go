@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"sync"
 	"time"
 )
@@ -18,6 +19,27 @@ type transfer struct {
 	updated                     time.Time
 	Name, Status, Path          string
 	Size, Received, IdleSeconds int64
+	BytesPerSecond              float64
+}
+
+// Measure between confirmed writes. The first upload offset after a check
+// is a baseline, since it may include bytes from a previous session.
+func (t *transfer) nextSpeed(result reply, now time.Time) float64 {
+	if t.Status != "upload" || result.Status != "upload" || result.Offset >= t.Size {
+		return 0
+	}
+	delta := result.Offset - t.Received
+	seconds := now.Sub(t.updated).Seconds()
+	if delta <= 0 || seconds <= 0 {
+		return 0
+	}
+	rate := float64(delta) / seconds
+	if t.BytesPerSecond == 0 {
+		return rate
+	}
+	// Smooth Wi-Fi bursts over about three seconds, independent of how
+	// frequently chunks arrive or the desktop page refreshes.
+	return rate + (t.BytesPerSecond-rate)*math.Exp(-seconds/3)
 }
 
 func (l *transferLog) reset(version string) {
@@ -47,12 +69,14 @@ func (l *transferLog) update(key string, m media, result reply) {
 	if m.Name != "" {
 		t.Name = m.Name
 	}
+	now := time.Now()
+	t.BytesPerSecond = t.nextSpeed(result, now)
 	t.Status, t.Path = result.Status, result.Name
 	switch t.Status {
 	case "upload", "verifying", "saved", "duplicate", "corrupt":
 		t.Received = result.Offset
 	}
-	t.updated = time.Now()
+	t.updated = now
 	l.recent = append([]transfer{t}, l.recent[:min(5, len(l.recent))]...)
 }
 

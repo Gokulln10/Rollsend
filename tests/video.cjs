@@ -97,9 +97,13 @@ async function run(){
       await desk.getByText('Preparing on phone',{exact:true}).waitFor({timeout:15000});
       assert.equal(await desk.locator('#percent').textContent(),'0%');
       assert.equal(await desk.locator('#filename').textContent(),path.basename(file));
+      assert.equal(await desk.locator('#metrics').isVisible(),false);
       releaseCheck();
       await desk.getByText('Receiving',{exact:true}).waitFor({timeout:180000});
       assert.deepEqual(await desk.locator('#received').evaluate(bar=>[bar.value,bar.max]),[4194304,size]);
+      assert.equal(await desk.locator('#metrics').isVisible(),true);
+      assert.match(await desk.locator('#speed').textContent(),/^\d+(\.\d+)? [KM]?B\/s$/);
+      assert.match(await desk.locator('#eta').textContent(),/^(< 1s|\d+s|\d+m \d+s|\d+h \d+m)$/);
       assert.equal(fs.existsSync(expected),false);
       releaseChunk();
     }
@@ -113,6 +117,7 @@ async function run(){
     assert.ok(!await page.evaluate(()=>window.reset),'progress moved backwards');
     await desk.getByText('Saved',{exact:true}).waitFor({timeout:5000});
     assert.equal(await desk.locator('#percent').textContent(),'100%');
+    assert.equal(await desk.locator('#metrics').isVisible(),false);
     assert.equal(await desk.locator('#activity').textContent(),'Saved in 2024/08 - August/IMG_4200.MOV');
     assert.equal(await desk.locator('#received').evaluate(bar=>bar.value),size);
     console.log('PASS saved video and progress');

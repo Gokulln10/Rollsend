@@ -104,8 +104,11 @@ async function main(){
  await desk.getByText('Waiting for data',{exact:true}).waitFor({timeout:16000});
  assert.match(await desk.locator('#activity').textContent(),/No new data/);
  assert.equal(await desk.locator('#percent').textContent(),'80%');
+ assert.equal(await desk.locator('#speed').textContent(),'—');
+ assert.equal(await desk.locator('#eta').textContent(),'—');
  await stop();
  await desk.getByText(/Receiver offline/).waitFor({timeout:5000});
+ assert.equal(await desk.locator('#metrics').isVisible(),false);
  await connect(page,desk);
  assert.equal(await desk.locator('#folder').inputValue(),folder);
  await choose([video,{...video,name:'renamed.mov'},{...video,buffer:other}]);

@@ -35,6 +35,11 @@ progress::-moz-progress-bar{background:currentColor;border-radius:9px}
 #activity{margin-top:12px}
 #meter[hidden]+#activity{margin-top:0}
 #percent{font-weight:700}
+#metrics{margin:16px 0 0;padding-top:13px;border-top:1px solid #cdded1}
+#metrics:not([hidden]){display:grid;grid-template-columns:1fr 1fr;gap:14px}
+#metrics dt{display:flex;align-items:center;gap:6px;color:#42625d;font-size:14px}
+#metrics svg{color:#226640}
+#metrics dd{margin:3px 0 0;font-size:20px;font-weight:650;line-height:1.3}
 #active strong{color:#f6f9f1;margin-bottom:6px}
 #active span{display:block;color:#bcf485;font-size:16px;font-weight:600;margin-bottom:6px}
 label{display:block;color:#f6f9f1;font-weight:600;margin:18px 0 7px}
@@ -78,6 +83,16 @@ small{display:block;font-size:12px;user-select:all}
 <div id="meter" hidden>
 <progress id="received" aria-label="File data on this PC" max="1" value="0"></progress>
 <div class="line"><span id="bytes"></span><span id="percent"></span></div>
+<dl id="metrics" hidden>
+<div>
+<dt><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 19a10 10 0 1 1 18 0H3ZM12 15l5-6"/></svg>Transfer speed</dt>
+<dd id="speed"></dd>
+</div>
+<div title="Estimated upload time for this file, excluding verification">
+<dt><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Est. time left</dt>
+<dd id="eta"></dd>
+</div>
+</dl>
 </div>
 <p id="activity">Scan the QR code and start a transfer on your phone. Progress appears here as files arrive.</p>
 </section>
@@ -166,6 +181,14 @@ function size(n) {
   if (n < 1e6) return (n/1000).toFixed(1)+' KB';
   return (n/1e6).toFixed(1)+' MB';
 }
+function duration(seconds) {
+  if (seconds < 1) return '< 1s';
+  const total = Math.ceil(seconds);
+  if (total < 60) return total+'s';
+  const minutes = Math.floor(total/60);
+  if (minutes < 60) return minutes+'m '+total%60+'s';
+  return Math.floor(minutes/60)+'h '+minutes%60+'m';
+}
 function description(file) {
   const seconds = file.IdleSeconds;
   switch (file.Status) {
@@ -187,7 +210,7 @@ function description(file) {
 }
 function render([file, ...recent]) {
   if (!file) return;
-  const {Status, Size, Received} = file;
+  const {Status, Size, Received, BytesPerSecond} = file;
   const stalled = Status === 'upload' && file.IdleSeconds >= waitSeconds;
   el('monitor').classList.toggle('warning', stalled || ['corrupt','failed','unavailable'].includes(Status));
   if (el('stage').textContent !== stage(file)) el('stage').textContent = stage(file);
@@ -199,6 +222,10 @@ function render([file, ...recent]) {
   el('bytes').textContent = size(Received)+' of '+size(Size)+(Status === 'preparing' ? ' received' : ' on disk');
   el('bytes').title = Received.toLocaleString()+' of '+Size.toLocaleString()+' bytes';
   el('percent').textContent = Received === Size && Status !== 'saved' ? '' : Math.floor(1000*Received/Size)/10+'%';
+  el('metrics').hidden = Status !== 'upload' || Received >= Size;
+  const measuring = BytesPerSecond > 0 && !stalled;
+  el('speed').textContent = measuring ? size(Math.round(BytesPerSecond))+'/s' : stalled ? '—' : 'Measuring…';
+  el('eta').textContent = measuring ? duration((Size-Received)/BytesPerSecond) : '—';
   el('recent').hidden = !recent.length;
   el('history').replaceChildren(...recent.map(item => {
     const row = document.createElement('li');
@@ -231,6 +258,8 @@ async function refresh() {
     if (online.textContent !== 'Receiver online') online.textContent = 'Receiver online';
     online.classList.remove('offline');
   } catch {
+    el('metrics').hidden = true;
+    previous = '';
     if (!online.classList.contains('offline')) {
       online.classList.add('offline');
       online.textContent = 'Receiver offline · progress paused';
