@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 
@@ -75,6 +74,7 @@ func (s *receiver) setFolder(dir, prefs string) error {
 	}
 	if s.folder != dir {
 		s.folder, s.state, s.version = dir, state, token()
+		log.Printf("Active save folder: %s", dir)
 	}
 	return nil
 }
@@ -105,7 +105,9 @@ func browseFolder(ctx context.Context, current string) (string, error) {
 	return string(data), err
 }
 
-func (s *receiver) desktop(key string, urls []string, prefs, initial, warning string) http.Handler {
+type folderPicker func(context.Context, string) (string, error)
+
+func (s *receiver) desktop(key string, urls []string, prefs, initial, warning string, pick folderPicker) http.Handler {
 	mux := http.NewServeMux()
 	page := template.Must(template.New("desktop").Parse(desktopHTML))
 	mux.HandleFunc("GET "+key, func(w http.ResponseWriter, r *http.Request) {
@@ -126,7 +128,7 @@ func (s *receiver) desktop(key string, urls []string, prefs, initial, warning st
 			Links                []string
 			Folder, Key, Warning string
 			Windows              bool
-		}{links, dir, key, message, runtime.GOOS == "windows"})
+		}{links, dir, key, message, pick != nil})
 	})
 	for i, url := range urls {
 		png, e := qrcode.Encode(url, qrcode.Medium, 520)
@@ -139,8 +141,16 @@ func (s *receiver) desktop(key string, urls []string, prefs, initial, warning st
 			w.Write(png)
 		})
 	}
+	activate := func(w http.ResponseWriter, dir string) {
+		if err := s.setFolder(dir, prefs); err != nil {
+			log.Printf("Cannot select save folder %q: %v", dir, err)
+			http.Error(w, "Choose an existing writable folder on an NTFS drive. The save location has not changed.", 400)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
 	var picking sync.Mutex
-	if runtime.GOOS == "windows" {
+	if pick != nil {
 		mux.HandleFunc("POST "+key+"/browse", func(w http.ResponseWriter, r *http.Request) {
 			if !picking.TryLock() {
 				http.Error(w, "The folder picker is already open.", 409)
@@ -150,25 +160,22 @@ func (s *receiver) desktop(key string, urls []string, prefs, initial, warning st
 			s.mu.Lock()
 			current := s.folder
 			s.mu.Unlock()
-			dir, err := browseFolder(r.Context(), current)
+			dir, err := pick(r.Context(), current)
 			if err != nil {
 				http.Error(w, "Could not open the folder picker. Paste a folder path instead.", 500)
 				return
 			}
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			fmt.Fprint(w, dir)
+			if dir == "" {
+				// Cancel leaves the current folder and any pending edit untouched.
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			activate(w, dir)
 		})
 	}
 	mux.HandleFunc("POST "+key+"/folder", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 8192)
-		dir := r.PostFormValue("folder")
-		if err := s.setFolder(dir, prefs); err != nil {
-			log.Printf("Cannot select save folder: %v", err)
-			http.Error(w, "Choose an existing writable folder on an NTFS drive. The save location has not changed.", 400)
-			return
-		}
-		fmt.Printf("Saving to %s\n", dir)
-		w.WriteHeader(204)
+		activate(w, r.PostFormValue("folder"))
 	})
 	return http.NewCrossOriginProtection().Handler(mux)
 }

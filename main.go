@@ -116,7 +116,11 @@ func main() {
 		log.Fatal(err)
 	}
 	key := "/" + token()
-	desk := s.desktop(key, urls, prefs, dir, warning)
+	var pick folderPicker
+	if runtime.GOOS == "windows" {
+		pick = browseFolder
+	}
+	desk := s.desktop(key, urls, prefs, dir, warning, pick)
 	go http.Serve(local, desk)
 	address := "http://" + local.Addr().String() + key
 	fmt.Printf("Rollsend | Open on this PC: %s\nPress Ctrl+C to stop.\n", address)

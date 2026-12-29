@@ -32,8 +32,11 @@ async function main(){
  const desk=await browser.newPage();
  const changeFolder=async dir=>{
   await desk.locator('#folder').fill(dir);
+  assert.equal(await desk.locator('img').isVisible(),false);
+  assert.notEqual(await desk.locator('#active span').textContent(),dir);
   await Promise.all([desk.waitForEvent('load'),desk.locator('#save').click()]);
-  assert.equal(await desk.locator('#folder').inputValue(),dir);
+  assert.equal(await desk.locator('#active span').textContent(),dir);
+  assert.equal(await desk.locator('img').isVisible(),true);
  };
  await connect(page,desk);
  const old=await desk.locator('#folder').inputValue();
@@ -41,6 +44,8 @@ async function main(){
  await desk.locator('#folder').fill(path.join(home,'missing'));
  await desk.locator('#save').click();
  await desk.getByText(/save location has not changed/).waitFor();
+ assert.equal(await desk.locator('img').isVisible(),false);
+ assert.equal(await desk.locator('#active span').textContent(),old);
  const video={name:'clip.mov',mimeType:'video/quicktime',buffer:Buffer.alloc(5*1024*1024,42)};
  const choose=async files=>{
  await page.locator('#files').setInputFiles(files);
@@ -76,6 +81,8 @@ async function main(){
  assert.ok(fs.readFileSync(folder+'/clip.mov').equals(video.buffer));
  assert.equal(fs.readFileSync(folder+'/clip (1).mov','utf8'),'other');
  assert.equal(fs.existsSync(folder+'/renamed.mov'),false);
+ assert.deepEqual(fs.readdirSync(old),['.rollsend']);
+ assert.deepEqual(fs.readdirSync(path.join(old,'.rollsend')),[]);
  console.log('PASS folder selection, batch pause, folder persistence, QR, pair, interruption, restart, resume, duplicate, collision and byte comparison');
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await stop();await browser?.close()});

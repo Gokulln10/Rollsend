@@ -18,10 +18,10 @@ Run `.\Update-and-Run.bat --download-only` to update without launching. Updates 
 
 1. Start the app with Update-and-Run.bat or extract the downloaded ZIP and run Rollsend.exe. This is an unsigned development build. Windows may display a warning. Only allow network access on private networks.
 2. Leave the console running. The pairing page opens in the default PC browser. If it doesn't, copy the local address printed in the console into that browser.
-3. On the PC pairing page, click **Choose folder…** or paste an existing folder path. Click **Save** to remember it for future sessions. The initial folder is `%USERPROFILE%\Pictures\Rollsend`. If your saved drive is disconnected, select an available folder to restore the QR code.
+3. Click **Choose folder…** on the PC and confirm the folder in Windows. Rollsend immediately activates and remembers that folder. If you type or paste a path instead, click **Save**. Check the path under **Saving photos and videos to** before scanning. The initial folder is `%USERPROFILE%\Pictures\Rollsend`. If your saved drive is disconnected, select an available folder to restore the QR code.
 4. Connect the phone to the same home network. The PC can use Ethernet. Scan the QR code with your phone camera. If several codes appear, pick the one matching your PC's Wi-Fi or Ethernet IPv4 address. You can check this with ipconfig.
 5. Tap **Select photos & videos**, choose a small test batch, then tap **Start transfer**. Keep the browser in front, the phone unlocked and the PC awake. Check that a photo and a video open on the PC before sending a large batch.
-6. Open the selected folder in File Explorer to see your files. The console lists saved names. Close the console or press Ctrl+C to stop accepting uploads and invalidate the QR link.
+6. Open the selected folder in File Explorer to see your files. The console lists full paths for saved files and duplicates. Close the console or press Ctrl+C to stop accepting uploads and invalidate the QR link.
 
 ## Large transfers and recovery
 

@@ -36,10 +36,8 @@ rmdir /s /q "%stage%"
 if /i "%~1"=="--download-only" exit /b 0
 
 echo Starting "%app%\Rollsend.exe"...
-rem Keep startup errors visible in this console. --local is for single-PC tests.
-set "mode="
-if /i "%~1"=="--local" set "mode=-local"
-"%app%\Rollsend.exe" %mode%
+rem Forward receiver flags such as -folder and --local without discarding the path.
+"%app%\Rollsend.exe" %*
 if errorlevel 1 goto failed
 exit /b 0
 

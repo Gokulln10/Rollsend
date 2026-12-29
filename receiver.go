@@ -123,7 +123,7 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		fmt.Println(err)
+		fmt.Printf("Transfer failed in %s: %v\n", s.folder, err)
 		fail(507, "Check free space and folder permissions on the PC.")
 		return
 	}
@@ -159,6 +159,7 @@ func (s *receiver) check(m media, part string) (reply, error) {
 		}
 		if ok {
 			os.Remove(part)
+			fmt.Printf("Already saved: %s\n", filepath.Join(s.folder, string(name)))
 			return reply{m.Size, "duplicate", string(name)}, nil
 		}
 	}
@@ -205,7 +206,7 @@ func (s *receiver) check(m media, part string) (reply, error) {
 		if err = os.Remove(part); err != nil {
 			return empty, err
 		}
-		fmt.Printf("%s  Saved %s (%d bytes)\n", time.Now().Format("15:04:05"), dest, m.Size)
+		fmt.Printf("%s  Saved %s (%d bytes)\n", time.Now().Format("15:04:05"), path, m.Size)
 		return reply{m.Size, "saved", dest}, nil
 	}
 }
