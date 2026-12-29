@@ -16,18 +16,19 @@ import (
 )
 
 const chunk = 4 << 20
+const stateDir = ".rollsend"
 
 var digest = regexp.MustCompile("^[a-f0-9]{64}$")
 var forbidden = regexp.MustCompile("[[:cntrl:]<>:\"/\\\\|?*]")
 var format = regexp.MustCompile("(?i)^[.](jpe?g|jfif|png|gif|webp|avif|heic|heif|tiff?|bmp|dng|raw|arw|cr[23]|nef|orf|raf|rw2|mov|mp4|m4v|avi|webm|mkv|3gp|3g2|mpg|mpeg|mts|m2ts|aae)$")
 
 type receiver struct {
-	folder, state, token, version string
-	mu                            sync.Mutex
+	folder, token, version string
+	mu                     sync.Mutex
 }
 type media struct {
-	Name, Hash string
-	Size       int64
+	Name, Hash, TimeZone string
+	Size                 int64
 }
 type reply struct {
 	Offset int64
@@ -36,8 +37,29 @@ type reply struct {
 }
 
 func safe(name string) bool {
-	return len(name) <= 180 && filepath.IsLocal(name) && filepath.Base(name) == name && !forbidden.MatchString(name) && format.MatchString(filepath.Ext(name)) && !strings.HasPrefix(name, ".")
+	return len(name) <= 255 && filepath.IsLocal(name) && filepath.Base(name) == name && !forbidden.MatchString(name) && format.MatchString(filepath.Ext(name)) && !strings.HasPrefix(name, ".")
 }
+
+// The index stores slash-separated paths relative to this backup. Earlier
+// releases recorded just the original filename, which is still valid.
+func savedPath(name string) bool {
+	parts := strings.Split(name, "/")
+	if !safe(parts[len(parts)-1]) {
+		return false
+	}
+	switch len(parts) {
+	case 1:
+		return true
+	case 2:
+		return parts[0] == undated
+	case 3:
+		dir := parts[0] + "/" + parts[1]
+		date, err := time.Parse(monthLayout, dir)
+		return err == nil && date.Format(monthLayout) == dir
+	}
+	return false
+}
+
 func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 	fail := func(code int, msg string) { http.Error(w, msg, code) }
 	if r.Header.Get("Authorization") != "Bearer "+s.token {
@@ -59,7 +81,7 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 	var data []byte
 	var offset int64
 	if r.URL.Path == "/api/check" {
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&m) != nil || !safe(m.Name) {
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&m) != nil || len(m.Name) > 180 || !safe(m.Name) {
 			fail(400, "Unsupported file type or filename. Try a shorter, Windows-compatible name.")
 			return
 		}
@@ -93,13 +115,19 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 		fail(412, "The PC save folder changed. Resume to send remaining files to the new folder.")
 		return
 	}
-	part := filepath.Join(s.state, fmt.Sprintf("%s-%d.part", m.Hash, m.Size))
+	root, err := os.OpenRoot(s.folder)
+	if err != nil {
+		fmt.Printf("Cannot open destination: %v\n", err)
+		fail(507, "The selected folder is unavailable. Check the drive on the PC.")
+		return
+	}
+	defer root.Close()
+	part := filepath.Join(stateDir, fmt.Sprintf("%s-%d.part", m.Hash, m.Size))
 	var out reply
-	var err error
 	if data == nil {
-		out, err = s.check(m, part)
+		out, err = check(root, m, part)
 	} else {
-		f, e := os.OpenFile(part, os.O_WRONLY|os.O_CREATE, 0600)
+		f, e := root.OpenFile(part, os.O_WRONLY|os.O_CREATE, 0600)
 		if e != nil {
 			err = e
 		} else {
@@ -131,8 +159,8 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(out)
 }
 
-func matches(path string, m media) (bool, error) {
-	f, err := os.Open(path)
+func matches(root *os.Root, path string, m media) (bool, error) {
+	f, err := root.Open(path)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
@@ -145,25 +173,25 @@ func matches(path string, m media) (bool, error) {
 	return n == m.Size && fmt.Sprintf("%x", h.Sum(nil)) == m.Hash, err
 }
 
-func (s *receiver) check(m media, part string) (reply, error) {
+func check(root *os.Root, m media, part string) (reply, error) {
 	var empty reply
-	index := filepath.Join(s.state, m.Hash+".name")
-	name, err := os.ReadFile(index)
+	index := filepath.Join(stateDir, m.Hash+".name")
+	name, err := root.ReadFile(index)
 	if err != nil && !os.IsNotExist(err) {
 		return empty, err
 	}
-	if safe(string(name)) {
-		ok, e := matches(filepath.Join(s.folder, string(name)), m)
+	if savedPath(string(name)) {
+		ok, e := matches(root, filepath.FromSlash(string(name)), m)
 		if e != nil {
 			return empty, e
 		}
 		if ok {
-			os.Remove(part)
-			fmt.Printf("Already saved: %s\n", filepath.Join(s.folder, string(name)))
+			root.Remove(part)
+			fmt.Printf("Already saved: %s\n", filepath.Join(root.Name(), string(name)))
 			return reply{m.Size, "duplicate", string(name)}, nil
 		}
 	}
-	info, err := os.Stat(part)
+	info, err := root.Stat(part)
 	if os.IsNotExist(err) {
 		return reply{0, "upload", ""}, nil
 	}
@@ -173,12 +201,21 @@ func (s *receiver) check(m media, part string) (reply, error) {
 	if info.Size() < m.Size {
 		return reply{info.Size(), "upload", ""}, nil
 	}
-	ok, err := matches(part, m)
+	ok, err := matches(root, part, m)
 	if err != nil {
 		return empty, err
 	}
 	if !ok {
-		return reply{0, "corrupt", ""}, os.Remove(part)
+		return reply{0, "corrupt", ""}, root.Remove(part)
+	}
+	f, err := root.Open(part)
+	if err != nil {
+		return empty, err
+	}
+	dir := filepath.FromSlash(captureFolder(f, m))
+	f.Close()
+	if err = root.MkdirAll(dir, 0700); err != nil {
+		return empty, err
 	}
 	ext := filepath.Ext(m.Name)
 	for i := 0; ; i++ {
@@ -186,11 +223,11 @@ func (s *receiver) check(m media, part string) (reply, error) {
 		if i > 0 {
 			dest = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(m.Name, ext), i, ext)
 		}
-		path := filepath.Join(s.folder, dest)
+		path := filepath.Join(dir, dest)
 		// Create without replacing an existing file, even if another program writes it.
-		err = os.Link(part, path)
+		err = root.Link(part, path)
 		if os.IsExist(err) {
-			same, e := matches(path, m)
+			same, e := matches(root, path, m)
 			if e != nil {
 				return empty, e
 			}
@@ -200,13 +237,14 @@ func (s *receiver) check(m media, part string) (reply, error) {
 		} else if err != nil {
 			return empty, err
 		}
-		if err = os.WriteFile(index, []byte(dest), 0600); err != nil {
+		relative := filepath.ToSlash(path)
+		if err = root.WriteFile(index, []byte(relative), 0600); err != nil {
 			return empty, err
 		}
-		if err = os.Remove(part); err != nil {
+		if err = root.Remove(part); err != nil {
 			return empty, err
 		}
-		fmt.Printf("%s  Saved %s (%d bytes)\n", time.Now().Format("15:04:05"), path, m.Size)
-		return reply{m.Size, "saved", dest}, nil
+		fmt.Printf("%s  Saved %s (%d bytes)\n", time.Now().Format("15:04:05"), filepath.Join(root.Name(), path), m.Size)
+		return reply{m.Size, "saved", relative}, nil
 	}
 }

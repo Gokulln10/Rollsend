@@ -4,6 +4,7 @@ const choose = el('choose'), files = el('files'), start = el('start');
 const token = location.hash.slice(1);
 // A new QR code can open in the same tab with only the fragment changed.
 window.addEventListener('hashchange', () => location.reload());
+const phoneZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const chunkSize = 4 * 1024 * 1024;
 let queue = [], running = false, paused = false, saved = 0, skipped = 0, failures = [];
 let destination = '';
@@ -71,7 +72,7 @@ async function send(file) {
     show('Checking file',pos+slice.byteLength);
   }
   const id = hash.hex();
-  const meta = JSON.stringify({Name:file.name,Size:file.size,Hash:id});
+  const meta = JSON.stringify({Name:file.name,Size:file.size,Hash:id,TimeZone:phoneZone});
   for (let attempt=0; !paused; attempt++) {
     try {
       let result = await post('check',meta);

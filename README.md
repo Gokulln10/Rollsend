@@ -23,6 +23,15 @@ Run `.\Update-and-Run.bat --download-only` to update without launching. Updates 
 5. Tap **Select photos & videos**, choose a small test batch, then tap **Start transfer**. Keep the browser in front, the phone unlocked and the PC awake. Check that a photo and a video open on the PC before sending a large batch.
 6. Open the selected folder in File Explorer to see your files. The console lists full paths for saved files and duplicates. Close the console or press Ctrl+C to stop accepting uploads and invalidate the QR link.
 
+## Automatic year and month folders
+
+New photos and videos go into subfolders of the location you choose. For example, a photo from March 2025 goes to `D:\Phone Backup\2025\03 - March\IMG_1234.HEIC`. Rollsend never moves files from older backups. It still recognizes their existing duplicate records.
+
+- For photos, Rollsend reads the original capture date from embedded metadata such as EXIF, then tries embedded creation dates. Supported formats include JPEG, HEIC, HEIF, PNG, WebP, AVIF, TIFF and several RAW formats.
+- For MOV, MP4, M4V, 3GP and 3G2, it prefers the recorded QuickTime date. For a UTC movie header, it uses the sending device’s current time zone, or UTC if unavailable. Edited files may contain the export date, and dates near midnight can differ if you have changed time zones since recording.
+- When metadata is missing or unsupported, Rollsend checks for a valid date in common filenames such as `IMG_20250308_142000.jpg` or `2025-03-08_142000.mp4`. Other files go to `Unknown Date`. Upload time and file modification time are never used as capture dates.
+- Identical content is skipped across all months in this backup. Different files with the same name in a month get numbered suffixes. Existing files keep their names.
+
 ## Large transfers and recovery
 
 - Change folders between batches when possible. A change pauses the phone at its next upload request. Tap **Resume** to send remaining files to the new location. Existing files and partial uploads stay in the old folder. Select it again to resume those partial files. Duplicate detection applies within each destination.
@@ -47,7 +56,7 @@ For a different folder or port, start from PowerShell with
 
 ## Development
 
-Go 1.27.5, vendored QR encoder and embedded js-sha256 0.11.1. No network dependencies at runtime.
+Go 1.27.5, vendored QR encoder and image metadata reader, and embedded js-sha256 0.11.1. No network dependencies at runtime.
 
     go test ./...
     go vet ./...

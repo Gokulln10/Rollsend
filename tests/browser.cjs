@@ -47,6 +47,19 @@ async function main(){
  assert.equal(await desk.locator('img').isVisible(),false);
  assert.equal(await desk.locator('#active span').textContent(),old);
  const video={name:'clip.mov',mimeType:'video/quicktime',buffer:Buffer.alloc(5*1024*1024,42)};
+ // Place the movie header after a multi-chunk media box.
+ const header = video.buffer.length-24;
+ video.buffer.writeUInt32BE(header,0);
+ video.buffer.write('mdat',4);
+ video.buffer.writeUInt32BE(24,header);
+ video.buffer.write('moov',header+4);
+ video.buffer.writeUInt32BE(16,header+8);
+ video.buffer.write('mvhd',header+12);
+ video.buffer.writeUInt32BE(0,header+16);
+ video.buffer.writeUInt32BE(Date.UTC(2021,6,10)/1000+2082844800,header+20);
+ const month=path.join(folder,'2021','07 - July');
+ const other=Buffer.from(video.buffer);
+ other.write('other',8);
  const choose=async files=>{
  await page.locator('#files').setInputFiles(files);
  await page.locator('#start').click();
@@ -57,11 +70,18 @@ async function main(){
  },{times:1});
  await choose([{name:'sample.jpg',mimeType:'image/jpeg',buffer:Buffer.from('photo')}]);
  await page.getByText('Paused',{exact:true}).waitFor();
- assert.equal(fs.existsSync(path.join(old,'sample.jpg')),false);
- assert.equal(fs.existsSync(path.join(folder,'sample.jpg')),false);
+ assert.equal(fs.existsSync(path.join(old,'Unknown Date','sample.jpg')),false);
+ assert.equal(fs.existsSync(path.join(folder,'Unknown Date','sample.jpg')),false);
  await page.locator('#start').click();
  await page.getByText('Transfer complete').waitFor();
- assert.equal(fs.readFileSync(path.join(folder,'sample.jpg'),'utf8'),'photo');
+ assert.equal(fs.readFileSync(path.join(folder,'Unknown Date','sample.jpg'),'utf8'),'photo');
+ if (process.env.ROLLSEND_TEST_HEIC) {
+   const original=fs.readFileSync(process.env.ROLLSEND_TEST_HEIC);
+   await choose([{name:'IMG_0001.HEIC',mimeType:'image/heic',buffer:original}]);
+   await page.getByText('Transfer complete').waitFor();
+   assert.ok(fs.readFileSync(path.join(folder,'2026','02 - February','IMG_0001.HEIC')).equals(original));
+   console.log('PASS iPhone HEIC fixture and original bytes');
+ }
  let offsets=[];
  await page.route('**/api/chunk?*',async route=>{
  offsets.push(new URL(route.request().url()).searchParams.get('offset'));
@@ -74,15 +94,15 @@ async function main(){
  await stop();
  await connect(page,desk);
  assert.equal(await desk.locator('#folder').inputValue(),folder);
- await choose([video,{...video,name:'renamed.mov'},{...video,buffer:Buffer.from('other')}]);
+ await choose([video,{...video,name:'renamed.mov'},{...video,buffer:other}]);
  await page.getByText('Transfer complete').waitFor();
- assert.deepEqual(offsets,['0','4194304','4194304','0']);
+ assert.deepEqual(offsets,['0','4194304','4194304','0','4194304']);
  assert.equal(await page.locator('#counts').textContent(),'2 saved · 1 skipped · 0 failed');
- assert.ok(fs.readFileSync(folder+'/clip.mov').equals(video.buffer));
- assert.equal(fs.readFileSync(folder+'/clip (1).mov','utf8'),'other');
- assert.equal(fs.existsSync(folder+'/renamed.mov'),false);
+ assert.ok(fs.readFileSync(path.join(month,'clip.mov')).equals(video.buffer));
+ assert.ok(fs.readFileSync(path.join(month,'clip (1).mov')).equals(other));
+ assert.equal(fs.existsSync(path.join(month,'renamed.mov')),false);
  assert.deepEqual(fs.readdirSync(old),['.rollsend']);
  assert.deepEqual(fs.readdirSync(path.join(old,'.rollsend')),[]);
- console.log('PASS folder selection, batch pause, folder persistence, QR, pair, interruption, restart, resume, duplicate, collision and byte comparison');
+ console.log('PASS year/month sorting, folder selection, batch pause, folder persistence, QR, pair, interruption, restart, resume, duplicate, collision and byte comparison');
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await stop();await browser?.close()});

@@ -64,7 +64,7 @@ func TestSelectFolder(t *testing.T) {
 	if w.Code != 412 {
 		t.Fatalf("stale batch: %d", w.Code)
 	}
-	entries, err := os.ReadDir(s.state)
+	entries, err := os.ReadDir(filepath.Join(s.folder, stateDir))
 	if err != nil || len(entries) != 0 {
 		t.Fatal("stale data written to new folder")
 	}
@@ -154,7 +154,7 @@ func TestPickerThenMultipleVideos(t *testing.T) {
 		if result := post("check", meta); result.Status != "saved" {
 			t.Fatal(result)
 		}
-		contents, e := os.ReadFile(filepath.Join(chosen, name))
+		contents, e := os.ReadFile(filepath.Join(chosen, undated, name))
 		if e != nil || !bytes.Equal(contents, data) {
 			t.Fatalf("wrong saved file: %v", e)
 		}

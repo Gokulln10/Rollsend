@@ -12,8 +12,8 @@ import (
 
 func TestValidation(t *testing.T) {
 	dir := t.TempDir()
-	s := receiver{folder: dir, state: filepath.Join(dir, ".rollsend"), token: token()}
-	if err := os.Mkdir(s.state, 0700); err != nil {
+	s := receiver{folder: dir, token: token()}
+	if err := os.Mkdir(filepath.Join(dir, stateDir), 0700); err != nil {
 		t.Fatal(err)
 	}
 	h := s.handler()
@@ -40,13 +40,13 @@ func TestValidation(t *testing.T) {
 	post(path, s.token, "xyz", 200, "upload")
 	post(path, s.token, "abc", 409, "")
 	post("check", s.token, meta("a.jpg"), 200, "corrupt")
-	if _, err := os.Stat(filepath.Join(dir, "a.jpg")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, undated, "a.jpg")); !os.IsNotExist(err) {
 		t.Fatal("unverified file published")
 	}
 	post(path, s.token, "abc", 200, "upload")
 	post("check", s.token, meta("a.jpg"), 200, "saved")
 	post("check", s.token, meta("b.jpg"), 200, "duplicate")
-	if err := os.WriteFile(filepath.Join(dir, "a.jpg"), []byte("123"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, undated, "a.jpg"), []byte("123"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	post("check", s.token, meta("a.jpg"), 200, "upload")

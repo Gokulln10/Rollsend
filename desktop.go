@@ -26,10 +26,10 @@ func (s *receiver) setFolder(dir, prefs string) error {
 		return fmt.Errorf("use an absolute path")
 	}
 	dir = filepath.Clean(dir)
-	if strings.EqualFold(filepath.Base(dir), ".rollsend") {
+	if strings.EqualFold(filepath.Base(dir), stateDir) {
 		return fmt.Errorf("reserved state directory")
 	}
-	state := filepath.Join(dir, ".rollsend")
+	state := filepath.Join(dir, stateDir)
 	if err := os.Mkdir(state, 0700); err != nil && !os.IsExist(err) {
 		return err
 	}
@@ -73,7 +73,7 @@ func (s *receiver) setFolder(dir, prefs string) error {
 		}
 	}
 	if s.folder != dir {
-		s.folder, s.state, s.version = dir, state, token()
+		s.folder, s.version = dir, token()
 		log.Printf("Active save folder: %s", dir)
 	}
 	return nil

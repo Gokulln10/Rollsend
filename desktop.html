@@ -30,7 +30,8 @@ footer{font-size:14px;color:#bdd0cd}
 <body>
 <h1>Rollsend</h1>
 <form id="destination" method="post" action="{{.Key}}/folder">
-{{if .Links}}<p id="active"><strong>Saving photos and videos to</strong><span>{{.Folder}}</span></p>{{end}}
+{{if .Links}}<p id="active"><strong>Saving photos and videos to</strong><span>{{.Folder}}</span></p>
+<p>New files are sorted by capture date into folders like <b>2025\03 - March</b>. Files without a date go to <b>Unknown Date</b>.</p>{{end}}
 <label for="folder">Change destination</label>
 <div class="row">
 <input id="folder" name="folder" value="{{.Folder}}" required spellcheck="false" autocomplete="off">
