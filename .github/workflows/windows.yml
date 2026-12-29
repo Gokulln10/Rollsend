@@ -44,7 +44,7 @@ jobs:
           Copy-Item Update-and-Run.bat dist/
           Copy-Item README.md dist/START-HERE.txt
           $goLicense = Join-Path (go env GOROOT) LICENSE
-          Get-Content -Path $goLicense, 'vendor/github.com/skip2/go-qrcode/LICENSE', 'vendor/github.com/bep/imagemeta/LICENSE', 'vendor/golang.org/x/text/LICENSE', 'SHA256-LICENSE.txt' | Set-Content dist/NOTICE.txt
+          Get-Content -Path $goLicense, 'vendor/github.com/skip2/go-qrcode/LICENSE', 'vendor/github.com/bep/imagemeta/LICENSE', 'vendor/github.com/gorilla/websocket/LICENSE', 'vendor/golang.org/x/text/LICENSE', 'SHA256-LICENSE.txt' | Set-Content dist/NOTICE.txt
           "exe_hash=$((Get-FileHash dist/Rollsend.exe -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
 
       - name: Upload Windows download

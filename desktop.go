@@ -78,6 +78,7 @@ func (s *receiver) setFolder(dir, prefs string) error {
 			active.stop()
 		}
 		s.folder, s.version = dir, token()
+		s.index = nil
 		s.progress.reset(s.version)
 		log.Printf("Active save folder: %s", dir)
 	}

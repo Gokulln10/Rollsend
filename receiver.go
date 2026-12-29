@@ -27,11 +27,12 @@ type receiver struct {
 	mu                     sync.Mutex
 	progress               transferLog
 	active                 map[string]*uploadStream
+	index                  *quickIndex
 }
 type media struct {
-	Name, Hash, TimeZone string
-	Size                 int64
-	batch                *batchProgress
+	Name, Hash, Sample, TimeZone string
+	Size                         int64
+	batch                        *batchProgress
 }
 type reply struct {
 	Offset int64
@@ -95,7 +96,7 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		q := r.URL.Query()
-		m.Hash = q.Get("hash")
+		m.Hash, m.Sample = q.Get("hash"), q.Get("sample")
 		var err error
 		m.Size, err = strconv.ParseInt(q.Get("size"), 10, 64)
 		if err != nil {
@@ -109,90 +110,108 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 		}
 		m.Name, m.TimeZone = q.Get("name"), q.Get("zone")
 	}
+	m.batch = readBatch(r, m.Size)
+	var in *incoming
+	if uploading {
+		in = &incoming{body: r.Body, control: http.NewResponseController(w), offset: offset, length: r.ContentLength}
+	}
+	out, code, msg := s.transfer(m, r.Header.Get("X-Rollsend-Transfer"), r.Header.Get("X-Rollsend-Destination"), preparing, in)
+	if code != 0 {
+		fail(code, msg)
+		return
+	}
+	if preparing {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(out)
+}
+
+// HTTP probes, known-hash uploads and single-pass streams share the same
+// destination checks, partial-file reservation, verification and publication.
+func (s *receiver) transfer(m media, key, version string, preparing bool, in *incoming) (reply, int, string) {
 	if len(m.Name) > 180 || !safe(m.Name) {
-		fail(400, "Unsupported file type or filename. Try a shorter, Windows-compatible name.")
-		return
+		return reply{}, 400, "Unsupported file type or filename. Try a shorter, Windows-compatible name."
 	}
-	if (!preparing && !digest.MatchString(m.Hash)) || m.Size <= 0 || m.Size > 1<<40 {
-		fail(400, "Invalid hash or file size")
-		return
+	if m.Size <= 0 || m.Size > 1<<40 || (m.Sample != "" && !digest.MatchString(m.Sample)) ||
+		(m.Hash != "" && !digest.MatchString(m.Hash)) || (!preparing && m.Hash == "" && m.Sample == "") {
+		return reply{}, 400, "Invalid hash or file size"
 	}
-	// The sender can identify a transfer before its checksum is available.
-	// This identifier is for display only, never for storage or deduplication.
-	key := r.Header.Get("X-Rollsend-Transfer")
-	if len(key) > 48 || (preparing && key == "") {
-		fail(400, "Invalid transfer identifier")
-		return
+	if len(key) > 48 || (key == "" && (preparing || m.Hash == "")) {
+		return reply{}, 400, "Invalid transfer identifier"
 	}
 	if key == "" {
 		key = m.Hash
 	}
-	m.batch = readBatch(r, m.Size)
-	if uploading && r.ContentLength != m.Size-offset {
-		fail(422, "Incomplete upload. Send exactly the remaining bytes.")
-		return
+	if in != nil {
+		if in.offset < 0 || in.offset >= m.Size || (m.Hash == "" && in.checksum == nil) {
+			return reply{}, 400, "Invalid upload metadata"
+		}
+		if in.length != m.Size-in.offset {
+			return reply{}, 422, "Incomplete upload. Send exactly the remaining bytes."
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.folder == "" || r.Header.Get("X-Rollsend-Destination") != s.version {
-		fail(412, "The PC save folder changed. Resume to send remaining files to the new folder.")
-		return
+	const changed = "The PC save folder changed. Resume to send remaining files to the new folder."
+	if s.folder == "" || version != s.version {
+		return reply{}, 412, changed
 	}
 	if preparing {
 		s.progress.update(key, m, reply{Status: "preparing"})
-		w.WriteHeader(http.StatusNoContent)
-		return
+		return reply{}, 0, ""
 	}
-	part := filepath.Join(stateDir, fmt.Sprintf("%s-%d.part", m.Hash, m.Size))
+	part := legacyPart(m)
+	if m.Sample != "" {
+		part = filepath.Join(stateDir, quickKey(m)+".part")
+	}
 	if active := s.active[part]; active != nil {
-		// A reconnect can arrive before TCP detects that the old request died.
-		if !uploading && key == active.key {
+		if in == nil && key == active.key {
 			active.stop()
 		}
-		fail(409, "Upload still closing. Check the resume position again.")
-		return
+		return reply{}, 409, "Upload still closing. Check the resume position again."
 	}
-	if !uploading {
+	if in == nil {
 		s.progress.update(key, m, reply{Status: "checking"})
 	}
 	root, err := os.OpenRoot(s.folder)
 	if err != nil {
 		s.progress.update(key, m, reply{Status: "unavailable"})
 		fmt.Printf("Cannot open destination: %v\n", err)
-		fail(507, "The selected folder is unavailable. Check the drive on the PC.")
-		return
+		return reply{}, 507, "The selected folder is unavailable. Check the drive on the PC."
 	}
 	defer root.Close()
-	if uploading {
-		status, err := s.receive(w, r, root, part, m, key, offset)
-		// The folder may have changed while the request waited for data.
-		// Keep even a late disk error out of the new destination's history.
-		if r.Header.Get("X-Rollsend-Destination") != s.version {
-			fail(412, "The PC save folder changed. Resume to use the new folder.")
-			return
+	storageError := func(err error) (reply, int, string) {
+		s.progress.update(key, m, reply{Status: "failed"})
+		fmt.Printf("Transfer failed in %s: %v\n", s.folder, err)
+		return reply{}, 507, "Check free space and folder permissions on the PC."
+	}
+	if in != nil {
+		status, err := s.receive(in, root, part, &m, key)
+		if version != s.version {
+			return reply{}, 412, changed
 		}
 		if err != nil {
 			if status == http.StatusInsufficientStorage {
-				s.progress.update(key, m, reply{Status: "failed"})
-				fmt.Printf("Transfer failed in %s: %v\n", s.folder, err)
-				fail(status, "Check free space and folder permissions on the PC.")
-			} else {
-				fail(status, err.Error())
+				return storageError(err)
 			}
-			return
+			return reply{}, status, err.Error()
 		}
 		s.progress.update(key, m, reply{Status: "verifying", Offset: m.Size})
 	}
-	out, err := check(root, m, part)
+	out, err := s.lookup(root, m, part)
 	if err != nil {
-		s.progress.update(key, m, reply{Status: "failed"})
-		fmt.Printf("Transfer failed in %s: %v\n", s.folder, err)
-		fail(507, "Check free space and folder permissions on the PC.")
-		return
+		return storageError(err)
+	}
+	if out.Status == "saved" || out.Status == "duplicate" {
+		if in != nil && out.Status == "duplicate" {
+			root.Remove(part)
+		}
+		s.remember(root, m)
 	}
 	s.progress.update(key, m, out)
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(out)
+	return out, 0, ""
 }
 
 func matches(root *os.Root, path string, m media) (bool, error) {
@@ -222,7 +241,11 @@ func check(root *os.Root, m media, part string) (reply, error) {
 			return empty, e
 		}
 		if ok {
-			root.Remove(part)
+			// A partial keyed only by a sample can belong to another
+			// selection. Checking for a duplicate must not discard it.
+			if m.Sample == "" {
+				root.Remove(part)
+			}
 			fmt.Printf("Already saved: %s\n", filepath.Join(root.Name(), string(name)))
 			return reply{m.Size, "duplicate", string(name)}, nil
 		}

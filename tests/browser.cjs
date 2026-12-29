@@ -98,6 +98,7 @@ async function main(){
  await page.waitForFunction(()=>document.querySelector('#detail').textContent.includes('Reconnecting'));
  await page.reload();
  await stage('Receiving');
+ await desk.locator('#percent').filter({hasText:'80%'}).waitFor();
  assert.equal(await desk.locator('#batch').isVisible(),false);
  assert.equal(await desk.locator('#filename').textContent(),video.name);
  assert.equal(await desk.locator('#percent').textContent(),'80%');
@@ -208,7 +209,6 @@ async function main(){
  assert.equal(await desk.locator('#batchBytes').textContent(),'10.5 MB of 41.9 MB');
  assert.equal(await desk.locator('#percent').textContent(),'20%');
  assert.match(await desk.locator('#batchEta').textContent(),/^Est\. .+ left$/);
- await page.getByText('Ready next · last.mov',{exact:true}).waitFor();
  assert.equal(await desk.locator('#filename').textContent(),movie.name);
  await page.locator('#start').click();
  await page.getByText('Paused',{exact:true}).waitFor();
@@ -224,32 +224,65 @@ async function main(){
  assert.deepEqual(link.uploads.filter(u=>u.name===movie.name).map(u=>u.offset),[0,4194304]);
  console.log('PASS byte-weighted batch progress, ETA, refresh, pause, resume, skip, failure and retry');
 
- // Pause while a pending worker read has become the current file. On
- // resume, a blocked worker must leave all later files usable in order.
+ // When the PC receives every byte but no digest it must keep the partial
+ // private. A new check with the complete digest publishes it without reupload.
+ const trailer={...video,name:'trailer.mov',buffer:Buffer.from(video.buffer)};
+ trailer.buffer[36]++;
+ link.uploads.length=0;
+ link.plan=()=>({loseChecksum:true});
+ await choose([trailer]);
+ await page.waitForFunction(()=>document.querySelector('#detail').textContent.includes('Reconnecting'));
+ assert.equal(fs.existsSync(path.join(month,trailer.name)),false);
+ await page.getByText('Transfer complete').waitFor();
+ assert.equal(link.uploads.length,1);
+ assert.ok(fs.readFileSync(path.join(month,trailer.name)).equals(trailer.buffer));
+
+ // The same samples and size with different bytes elsewhere must never skip.
+ const collision={...trailer,name:'collision.mov',buffer:Buffer.from(trailer.buffer)};
+ collision.buffer[100000]++;
+ link.plan=()=>null;
+ link.uploads.length=0;
+ await choose([collision,{...collision,name:'renamed collision.mov'}]);
+ await page.getByText('Transfer complete').waitFor();
+ assert.equal(await page.locator('#counts').textContent(),'1 saved · 1 skipped · 0 failed');
+ assert.equal(link.uploads.length,1);
+ assert.ok(fs.readFileSync(path.join(month,collision.name)).equals(collision.buffer));
+ console.log('PASS lost checksum recovery, sample collisions, renamed duplicates');
+
+ // A pause must cancel a blocked hash worker and retain an exact resume point.
  await page.evaluate(()=>{
-   window.starts=[];
    window.Worker=class {
      constructor(){if(window.stopped) throw new Error('Workers unavailable');}
-     postMessage({file}){window.starts.push(file.name);}
+     postMessage(){window.blocked=true;}
      terminate(){window.stopped=true;}
    };
  });
  const slow={...video,name:'slow.mov',buffer:Buffer.from(video.buffer)};
  slow.buffer[38]++;
  const finalPhoto={...photos[0],name:'final.jpg',buffer:Buffer.from('last file')};
- await choose([photos[0],slow,finalPhoto]);
+ await choose([slow,photos[0],finalPhoto]);
  await page.getByText('slow.mov',{exact:true}).waitFor();
- assert.deepEqual(await page.evaluate(()=>window.starts),['slow.mov']);
+ await page.waitForFunction(()=>window.blocked);
  await page.locator('#start').click();
  await page.getByText('Paused',{exact:true}).waitFor();
  assert.equal(await page.evaluate(()=>window.stopped),true);
- assert.equal(await page.locator('#next').textContent(),'');
  await page.locator('#start').click();
  await page.getByText('Transfer complete').waitFor();
  assert.equal(await page.locator('#counts').textContent(),'2 saved · 1 skipped · 0 failed');
  assert.ok(fs.readFileSync(path.join(month,slow.name)).equals(slow.buffer));
  assert.ok(fs.readFileSync(path.join(folder,'Unknown Date',finalPhoto.name)).equals(finalPhoto.buffer));
- console.log('PASS cancellation while awaiting preparation, fallback without a worker, and duplicate detection');
+ console.log('PASS cancellation while hashing during upload, fallback without a worker, and duplicate detection');
+ await page.evaluate(()=>{window.WebSocket=undefined;});
+ const fallback={...video,name:'fallback.mov',buffer:Buffer.from(video.buffer)};
+ fallback.buffer[43]++;
+ link.uploads.length=0;
+ const streams=link.streams;
+ await choose([fallback]);
+ await page.getByText('Transfer complete').waitFor();
+ assert.equal(link.streams,streams);
+ assert.equal(link.uploads.length,1);
+ assert.ok(fs.readFileSync(path.join(month,fallback.name)).equals(fallback.buffer));
+ console.log('PASS verified HTTP fallback without WebSockets or workers');
  console.log('PASS year/month sorting, folder selection, batch pause, folder persistence, QR, pair, interruption, restart, resume, duplicate, collision and byte comparison');
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await stop();await browser?.close()});

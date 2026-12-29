@@ -5,7 +5,7 @@ const token = location.hash.slice(1);
 // A new QR code can open in the same tab with only the fragment changed.
 window.addEventListener('hashchange', () => location.reload());
 const phoneZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-const hashBlockSize = 4 * 1024 * 1024;
+const hashBlockSize = 1024 * 1024;
 const reconnectDelays = [1000, 2000, 4000];
 let queue = [], running = false, paused = false, saved = 0, skipped = 0, failures = [];
 let batch, slots = [];
@@ -23,71 +23,153 @@ function fileInfo(file) {
   return prepared.get(file);
 }
 
-function showPreparation({file,bar,detail}, read) {
-  bar.value = 0.5 * read / file.size;
-  detail.textContent = read
-    ? 'Preparing on phone · '+size(read)+' of '+size(file.size)+' read'
-    : 'Preparing '+size(file.size)+' on your phone…';
+// Size and a digest of at most three 16 KiB samples narrow the search.
+// A sample hit alone can never complete a transfer.
+async function sample(file, info) {
+  const width = 16*1024;
+  if (file.size <= 3*width) {
+    info.small = new Uint8Array(await readPiece(file,0,file.size));
+    info.hash = sha256(info.small);
+    info.sample = info.hash;
+    return;
+  }
+  const hash = sha256.create();
+  for (const pos of [0, Math.floor((file.size-width)/2), file.size-width]) {
+    if (paused) return;
+    hash.update(new Uint8Array(await readPiece(file,pos,pos+width)));
+  }
+  info.sample = hash.hex();
 }
 
-// Both upload slots share one worker and at most one extra prepared file.
-let worker, pending, nextFile;
-function stopPreparation() {
-  worker?.terminate();
-  worker = null;
-  pending?.finish();
-  nextFile = null;
-  el('next').textContent = '';
-}
-
-function prepareNext(file) {
-  if (!file?.size || paused || pending || batch.serial || fileInfo(file).hash) return;
-  const job = {file,read:0};
-  pending = job;
-  job.ready = new Promise(resolve=>{
-    job.finish = ()=>{
-      clearTimeout(job.timer);
-      pending = null;
-      resolve();
+// Wait for one hash update before reading another buffer. This bounds the
+// memory used by a slow phone even when the network is fast.
+function updateDigest(slot,bytes,first,last) {
+  if (!slot.worker && !slot.noWorker) {
+    try { slot.worker = new Worker('prepare.js'); }
+    catch { slot.noWorker = true; }
+  }
+  if (!slot.worker) {
+    if (first) slot.hash = sha256.create();
+    slot.hash.update(new Uint8Array(bytes));
+    return last ? slot.hash.hex() : null;
+  }
+  return new Promise((resolve,reject)=>{
+    const worker = slot.worker;
+    const stop = ()=>{
+      clearTimeout(timer);
+      worker.terminate();
+      slot.worker = null;
+      slot.abortHash = null;
+      slot.noWorker = !paused;
+      reject(new TypeError('Checksum worker stopped'));
     };
-  });
-  const fallback = ()=>{
-    if (pending !== job) return;
-    batch.serial = true;
-    stopPreparation();
-  };
-  // Don't let an unavailable worker or a stalled media provider block the
-  // queue. The foreground path retries reads when the file becomes current.
-  const watch = ()=>{
-    clearTimeout(job.timer);
-    job.timer = setTimeout(fallback,30000);
-  };
-  try {
-    if (!worker) worker = new Worker('prepare.js');
-    worker.onerror = worker.onmessageerror = fallback;
+    const timer = setTimeout(stop,30000);
+    slot.abortHash = worker.onerror = worker.onmessageerror = stop;
     worker.onmessage = ({data})=>{
-      if (pending !== job) return;
-      if (data.failed) return fallback();
-      job.read = data.read;
-      if (data.hash) {
-        fileInfo(file).hash = data.hash;
-        job.finish();
-      } else {
-        watch();
-      }
-      if (job.slot) {
-        showPreparation(job.slot,data.read);
-      } else {
-        el('next').textContent = data.hash ? 'Ready next · '+file.name
-          : 'Preparing next · '+file.name+' · '+Math.floor(100*data.read/file.size)+'%';
-      }
+      clearTimeout(timer);
+      slot.abortHash = null;
+      resolve(data);
     };
-    watch();
-    worker.postMessage({file,hashBlockSize});
-    nextFile = file;
-    el('next').textContent = 'Preparing next · '+file.name;
-  } catch {
-    fallback();
+    try { worker.postMessage({bytes,first,last},[bytes]); }
+    catch { stop(); }
+  });
+}
+
+function socketReply(slot,ws) {
+  let timer;
+  return new Promise((resolve,reject)=>{
+    const fail = ()=>reject(new TypeError('Connection lost'));
+    timer = setTimeout(fail,180000);
+    slot.stopWaiting = fail;
+    ws.onclose = ws.onerror = fail;
+    ws.onmessage = e=>{
+      let result;
+      try { result=JSON.parse(e.data); } catch { return fail(); }
+      if (result.Code) reject(Object.assign(new Error(result.Error),{code:result.Code}));
+      else resolve(result);
+    };
+  }).finally(()=>{
+    clearTimeout(timer);
+    slot.stopWaiting = null;
+    ws.onerror = ws.onclose = ws.onmessage = null;
+  });
+}
+
+async function connectStream(slot,info,offset) {
+  const {file} = slot;
+  try {
+    const ws = slot.ws = new WebSocket('ws://'+location.host+'/api/stream');
+    ws.onopen = ()=>ws.send(JSON.stringify({
+      Token:token,Destination:destination,Transfer:info.transfer,
+      Batch:batch.total>1 ? batchSummary(slot) : '',
+      Name:file.name,Size:file.size,Sample:info.sample,TimeZone:phoneZone,Offset:offset
+    }));
+    const result = await socketReply(slot,ws);
+    if (result.Status!=='ready') throw new TypeError('No stream confirmation');
+    return ws;
+  } catch (err) {
+    // Some networks block WebSocket upgrades. The existing HTTP transport
+    // can still deliver the file with a precomputed full checksum.
+    if (err.code || paused) throw err;
+    slot.noStream = true;
+    throw new TypeError('Streaming unavailable');
+  }
+}
+
+function sendingProgress(slot,sent,retry) {
+  const {file,bar,detail} = slot;
+  bar.value = 0.99 * sent / file.size;
+  detail.textContent = sent===file.size ? 'Waiting for PC verification…'
+    : (retry ? 'Retrying after checksum mismatch' : 'Sending to PC')+' · '+size(sent)+' of '+size(file.size)+' sent';
+}
+
+// For a resume, hash the saved prefix locally before opening the socket.
+// For a possible duplicate, compute the entire digest without transmitting
+// any media. Otherwise send and hash each buffer in a single pass.
+async function digestFile(slot,info,offset=null) {
+  const {file,detail} = slot;
+  let ws;
+  try {
+    for (let pos=0; pos<file.size;) {
+      if (paused) return;
+      if (pos===offset) {
+        ws = await connectStream(slot,info,offset);
+        sendingProgress(slot,pos,false);
+      }
+      if (ws) {
+        // Keep at most a few MiB queued. WebSocket.send snapshots the bytes
+        // synchronously, so the same buffer can then go to the worker.
+        const deadline = performance.now()+180000;
+        while (ws.bufferedAmount>3*1024*1024) {
+          if (paused) return;
+          if (ws.readyState!==WebSocket.OPEN || performance.now()>deadline) throw new TypeError('Stream interrupted');
+          await sleep(10);
+        }
+      } else {
+        detail.textContent = (offset===null ? 'Checking full checksum' : 'Checking saved portion')+
+          ' · '+size(pos)+' of '+size(offset || file.size);
+      }
+      const limit = offset!==null && pos<offset ? offset : file.size;
+      const end = Math.min(pos+hashBlockSize,limit);
+      const bytes = await readPiece(file,pos,end);
+      if (paused) return;
+      if (ws) {
+        if (ws.readyState!==WebSocket.OPEN) throw new TypeError('Stream interrupted');
+        ws.send(bytes);
+        sendingProgress(slot,end,false);
+      }
+      const hash = await updateDigest(slot,bytes,pos===0,end===file.size);
+      if (end===file.size) info.hash=hash;
+      pos=end;
+    }
+    if (ws && !paused) {
+      if (ws.readyState!==WebSocket.OPEN) throw new TypeError('Stream interrupted');
+      ws.send(info.hash);
+      return await socketReply(slot,ws);
+    }
+  } finally {
+    slot.ws?.close();
+    slot.ws = null;
   }
 }
 
@@ -143,7 +225,6 @@ function counts() {
 }
 files.onchange = () => {
   if (!files.files.length) return;
-  stopPreparation();
   queue = Array.from(files.files);
   el('mode').hidden = queue.length < 2;
   batch = {total:queue.length, size:queue.reduce((n,f)=>n+f.size,0), confirmed:0, measured:0, elapsed:0};
@@ -172,8 +253,7 @@ choose.onclick = () => {
 };
 
 // Hash incrementally without loading an entire video into JavaScript memory.
-async function readPiece(file,pos) {
-  const end = Math.min(pos+hashBlockSize,file.size);
+async function readPiece(file,pos,end) {
   for (let attempt=0; attempt<3; attempt++) {
     try {
       const buffer = await file.slice(pos,end).arrayBuffer();
@@ -198,8 +278,8 @@ function recordLocation(result) {
 // XHR reports upload progress for a native File/Blob body. It may have sent
 // more than the PC saved, so only a fresh /check can supply a resume offset.
 async function upload(slot, offset, info, retry) {
-  const {file,bar,detail} = slot;
-  const params = new URLSearchParams({hash:info.hash,size:file.size,offset,name:file.name,zone:phoneZone || ''});
+  const {file} = slot;
+  const params = new URLSearchParams({hash:info.hash,sample:info.sample,size:file.size,offset,name:file.name,zone:phoneZone || ''});
   const xhr = new XMLHttpRequest();
   xhr.open('POST','/api/upload?'+params);
   for (const [key,value] of Object.entries(requestHeaders(slot))) xhr.setRequestHeader(key,value);
@@ -209,13 +289,9 @@ async function upload(slot, offset, info, retry) {
     clearTimeout(timer);
     timer = setTimeout(()=>xhr.abort(),180000);
   };
-  const total = size(file.size);
   const progress = loaded=>{
     watch();
-    const sent = Math.min(file.size,offset+loaded);
-    bar.value = 0.5 + 0.49 * sent / file.size;
-    detail.textContent = sent===file.size ? 'Waiting for PC verification…'
-      : (retry ? 'Retrying after checksum mismatch' : 'Sending to PC')+' · '+size(sent)+' of '+total+' sent';
+    sendingProgress(slot,Math.min(file.size,offset+loaded),retry);
   };
   slot.xhr = xhr;
   try {
@@ -233,7 +309,8 @@ async function upload(slot, offset, info, retry) {
         catch { reject(new TypeError('Missing receipt')); }
       };
       progress(0);
-      xhr.send(offset ? file.slice(offset) : file);
+      const source = info.small || file;
+      xhr.send(offset ? source.slice(offset) : source);
     });
   } finally {
     clearTimeout(timer);
@@ -242,49 +319,19 @@ async function upload(slot, offset, info, retry) {
 }
 
 async function send(slot) {
-  const {file,bar,detail} = slot;
-  if (file === nextFile) {
-    nextFile = null;
-    el('next').textContent = '';
-  }
+  const {file,detail} = slot;
   if (!file.size) throw new Error('Empty file');
-  // Preparation and transmission each process the whole file. Keep one
-  // progress bar across both passes and reserve completion for a PC receipt.
   const info = fileInfo(file);
   const fresh = !info.attempted;
   info.attempted = true;
-  if (!info.hash) {
-    const job = pending?.file === file ? pending : null;
-    showPreparation(slot,job?.read || 0);
-    // Help the PC explain the wait for large videos. Uploads never depend
-    // on this optional notice or count it as received file data.
-    if (file.size > hashBlockSize) {
-      post('prepare',JSON.stringify({Name:file.name,Size:file.size}),slot).catch(()=>{});
-    }
-    if (job) {
-      job.slot = slot;
-      await job.ready;
-    }
-    if (paused) return;
-  }
-  if (!info.hash) {
-    const hash = sha256.create();
-    for (let pos=0; pos<file.size; pos+=hashBlockSize) {
-      if (paused) return;
-      const bytes = await readPiece(file,pos);
-      hash.update(new Uint8Array(bytes));
-      showPreparation(slot,pos + bytes.byteLength);
-    }
-    info.hash = hash.hex();
-  }
+  detail.textContent = 'Checking for a copy on your PC…';
+  if (!info.sample) await sample(file,info);
   if (paused) return;
-  bar.value = 0.5;
-  prepareNext(queue[0]);
-  // Equal files share a partial on the PC. Let its owner finish, then ask
-  // the PC to verify the duplicate, including after an interrupted upload.
-  const key = info.hash;
+  // Serialize equal samples, including coincidental matches. Each selection
+  // still needs its own full checksum before the PC confirms a duplicate.
+  const key = info.sample+'-'+file.size;
   if (sending.has(key)) {
-    detail.textContent = 'Waiting for an identical file…';
+    detail.textContent = 'Checking a possible match…';
     await sending.get(key).catch(()=>{});
     if (paused) return;
   }
@@ -294,21 +341,29 @@ async function send(slot) {
     return await result;
   } finally {
     sending.delete(key);
+    delete info.small;
   }
 }
 
 async function transferFile(slot, info, fresh) {
   const {file,bar,detail} = slot;
-  const meta = JSON.stringify({Name:file.name,Size:file.size,Hash:info.hash,TimeZone:phoneZone});
+  const meta = ()=>JSON.stringify({Name:file.name,Size:file.size,Sample:info.sample,Hash:info.hash,TimeZone:phoneZone});
   detail.textContent = 'Checking for a copy on your PC…';
   let reconnects = 0, retrying = false;
   while (!paused) {
     try {
-      let result = await post('check',meta,slot);
+      let result = await post('check',meta(),slot);
+      if (result.Status==='candidate' || (slot.noStream && !info.hash)) {
+        await digestFile(slot,info);
+        if (paused) return;
+        result = await post('check',meta(),slot);
+      }
       const fromStart = fresh && !reconnects && !retrying && result.Offset===0;
       if (result.Status === 'upload') {
         if (paused) return;
-        result = await upload(slot,result.Offset,info,retrying);
+        result = info.hash ? await upload(slot,result.Offset,info,retrying)
+          : await digestFile(slot,info,result.Offset);
+        if (!result && paused) return;
       }
       if (result.Status === 'saved' || result.Status === 'duplicate') {
         if (fromStart && result.Status==='saved') batch.measured += file.size;
@@ -321,7 +376,7 @@ async function transferFile(slot, info, fresh) {
       if (!retrying) {
         retrying = true;
         detail.textContent = 'Verification failed. Retrying the entire file…';
-        bar.value = 0.5;
+        bar.value = 0;
         continue;
       }
       delete info.hash;
@@ -340,8 +395,12 @@ function pauseAll() {
   paused = true;
   start.disabled = true;
   start.textContent = 'Pausing…';
-  for (const slot of slots) slot.xhr?.abort();
-  stopPreparation();
+  for (const slot of slots) {
+    slot.xhr?.abort();
+    slot.stopWaiting?.();
+    slot.ws?.close();
+    slot.abortHash?.();
+  }
 }
 
 // Claim one file synchronously before awaiting anything. A slot retains its
@@ -425,9 +484,8 @@ start.onclick = async () => {
   }
   if (!paused) {
     batch.started = performance.now();
-    if (parallel) prepareNext(queue[1]);
     await Promise.all(slots.map(runSlot));
-    stopPreparation();
+    for (const slot of slots) slot.worker?.terminate();
     const interrupted = slots.filter(slot=>slot.file);
     queue.unshift(...interrupted.map(slot=>slot.file));
     await Promise.all(interrupted.map(slot=>notifyBatch(slot,true)));

@@ -184,7 +184,7 @@ form.onsubmit = event => {
 const el = id => document.getElementById(id);
 const waitSeconds = 12;
 const labels = {
-  preparing:'Preparing on phone', checking:'Checking for a copy', verifying:'Verifying on PC',
+  candidate:'Checking full checksum', preparing:'Checking on phone', checking:'Checking for a copy', verifying:'Verifying on PC',
   paused:'Paused', phoneError:'Could not send',
   saved:'Saved', duplicate:'Already on PC', corrupt:'Verification failed',
   failed:'Could not save', unavailable:'Folder unavailable'
@@ -217,6 +217,7 @@ function description(file) {
     case 'preparing':
       if (seconds >= 60) return 'No file data received yet. Check whether the phone is still preparing this file.';
       return 'The phone is reading this file. No file data received yet.';
+    case 'candidate': return 'Possible match. Checking the full file on your phone before skipping or resuming.';
     case 'checking': return 'Checking this folder for a saved copy or an incomplete transfer.';
     case 'upload':
       if (seconds >= waitSeconds) return 'No new data for '+seconds+' seconds. Check the phone and Wi-Fi, then resume if paused.';

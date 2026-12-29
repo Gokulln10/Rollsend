@@ -2,6 +2,7 @@
 // Playwright to materialize its body or changing the shipped browser code.
 const http = require('node:http');
 const {once} = require('node:events');
+const {WebSocket,WebSocketServer} = require('ws');
 
 module.exports = async function relay(url) {
   const target = new URL(url);
@@ -16,7 +17,7 @@ module.exports = async function relay(url) {
     });
     const upstream = http.request({
       hostname:'127.0.0.1', port:target.port, path:req.url, method:req.method,
-      headers:{...req.headers,host:target.host,connection:'close'}, agent:false
+      headers:{...req.headers,connection:'close'}, agent:false
     },reply=>{
       if (options.loseReply) {
         reply.resume();
@@ -59,12 +60,63 @@ module.exports = async function relay(url) {
       res.destroy();
     }
   });
+  const sockets=new WebSocketServer({server,path:'/api/stream',perMessageDeflate:false});
+  sockets.on('connection',client=>{
+    const pc=new WebSocket('ws://127.0.0.1:'+target.port+'/api/stream',{origin:target.origin});
+    let options, sent=0;
+    const stop=()=>{client.terminate();pc.terminate();};
+    pc.on('error',stop);
+    client.on('error',stop);
+    client.on('close',()=>pc.close());
+    pc.on('close',()=>client.close());
+    pc.on('message',data=>{
+      if (options.loseReply && JSON.parse(data).Status==='saved') return stop();
+      if (client.readyState===WebSocket.OPEN) client.send(data,{binary:false});
+    });
+    const send=(data,binary)=>new Promise((resolve,reject)=>{
+      pc.send(data,{binary},err=>err ? reject(err) : resolve());
+    });
+    let chain=once(pc,'open').catch(stop);
+    client.on('message',(data,binary)=>{
+      client.pause();
+      chain=chain.then(async()=>{
+        if (pc.readyState!==WebSocket.OPEN) return;
+        if (!options) {
+          const {Name,Size,Offset}=JSON.parse(data);
+          const params=new URLSearchParams({name:Name,size:Size,offset:Offset});
+          options=test.plan(params) || {};
+          test.streams++;
+          test.uploads.push({name:Name,offset:Offset,bytes:Size-Offset});
+        } else if (binary) {
+          if (options.corrupt && !sent) data[0]^=1;
+          if (options.at && sent<options.at && sent+data.length>=options.at) {
+            const n=options.at-sent;
+            await send(data.subarray(0,n),true);
+            sent+=n;
+            if (options.drop) {pc.close();client.terminate();return;}
+            await options.wait;
+            data=data.subarray(n);
+          }
+          sent+=data.length;
+        } else if (options.loseChecksum) {
+          pc.close();
+          client.terminate();
+          return;
+        }
+        if (data.length) await send(data,binary);
+        client.resume();
+      }).catch(stop);
+    });
+  });
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
   const test = {
     url:'http://127.0.0.1:'+server.address().port+'/'+target.hash,
-    uploads:[], plan:()=>null,
-    close(){server.close();server.closeAllConnections();}
+    uploads:[], streams:0, plan:()=>null,
+    close(){
+      for (const client of sockets.clients) client.terminate();
+      sockets.close();server.close();server.closeAllConnections();
+    }
   };
   return test;
 };

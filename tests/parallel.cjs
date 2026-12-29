@@ -65,6 +65,7 @@ async function run(){
     await choose(files);
     await waitForBatch('15%');
     assert.equal(link.uploads.length,2);
+    assert.equal(link.streams,2);
     assert.equal(await phone.locator('#second').isVisible(),true);
     assert.equal(await desk.locator('#filename').textContent(),'large.mov');
     assert.equal(await desk.locator('#filename2').textContent(),'other.mp4');
@@ -104,7 +105,7 @@ async function run(){
     const lock=new Promise(resolve=>{unlock=resolve;});
     link.plan=()=>({at:mib,wait:lock});
     await choose(copies);
-    await phone.getByText('Waiting for an identical file…').waitFor();
+    await phone.getByText('Checking a possible match…').waitFor();
     unlock();
     await complete('2 of 2 files confirmed · 1 saved · 1 skipped');
     assert.equal(link.uploads.length,1);

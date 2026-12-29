@@ -56,8 +56,7 @@ async function pipeline(page,desk,link) {
     if (/\/api\/(check|prepare)$/.test(request.url())) calls.push(JSON.parse(request.postData()).Name);
   });
   await page.evaluate(()=>{
-    // Count main-thread reads of the large file. A second checksum pass
-    // would read it twice before it reaches the PC.
+    // A queued video should stay untouched until its own turn.
     window.reads=0;
     const slice=File.prototype.slice;
     File.prototype.slice=function(...args){
@@ -73,21 +72,20 @@ async function pipeline(page,desk,link) {
   await page.locator('#start').click();
   try {
     await desk.getByText('Receiving',{exact:true}).waitFor({timeout:10000});
-    await page.getByText('Ready next · IMG_4200.MOV',{exact:true}).waitFor({timeout:120000});
+    await desk.waitForFunction(()=>document.querySelector('#received').value===4194304);
     assert.equal(await page.locator('#summary').textContent(),'first.mov');
     assert.equal(await desk.locator('#filename').textContent(),'first.mov');
     assert.equal(await desk.locator('#received').evaluate(bar=>bar.value),4194304);
     assert.ok(calls.every(name=>name==='first.mov'),'next file contacted the PC early');
     assert.equal(await page.evaluate(()=>window.reads),0);
-    console.log('PASS next video prepared while first upload was still in flight');
+    console.log('PASS next file not read while sequential upload is in flight');
   } finally {
     release();
   }
   await page.getByText('Transfer complete',{exact:true}).waitFor({timeout:180000});
   await desk.getByText('Batch complete',{exact:true}).waitFor({timeout:6000});
   assert.equal(await page.locator('#counts').textContent(),'3 saved · 0 skipped · 0 failed');
-  assert.equal(await page.locator('#next').textContent(),'');
-  assert.equal(await page.evaluate(()=>window.reads),0);
+  assert.equal(await page.evaluate(()=>window.reads),3+Math.ceil(size/(1024*1024)));
   assert.deepEqual(link.uploads.map(x=>x.name),['first.mov','IMG_4200.MOV','last.jpg']);
   assert.deepEqual(calls.filter(name=>name!=='first.mov'),['IMG_4200.MOV','last.jpg']);
   for (const [src,dest] of [[first,path.join(folder,'Unknown Date','first.mov')],[file,expected],[last,path.join(folder,'Unknown Date','last.jpg')]]) {
@@ -121,7 +119,7 @@ async function run(){
     }
     await page.locator('#files').setInputFiles(file);
     if (process.env.TEST_RECOVERY==='1') {
-      // Use a file-backed Blob for the resumed body, including an unaligned
+      // Resume from a file on disk, including an unaligned
       // offset past a disk checkpoint for a large movie.
       const cut=Math.min(65*1024*1024+137,Math.floor(size/2));
       link.plan=()=>link.uploads.length===0 ? {at:cut,drop:true,corrupt:true} : null;
@@ -130,12 +128,32 @@ async function run(){
       assert.deepEqual(link.uploads.map(u=>[u.offset,u.bytes]),[[0,size],[cut,size-cut],[0,size]]);
       assert.equal(await page.locator('#counts').textContent(),'1 saved · 0 skipped · 0 failed');
       assert.equal(await digest(expected),await digest(file));
+      assert.ok(link.streams>=1);
       console.log('PASS',engine,'resumed at',cut,'bytes, then resent the entire video after a checksum mismatch');
       return;
     }
     await page.evaluate(()=>{
       const bar=document.querySelector('#bar'),detail=document.querySelector('#detail');
       window.earlyComplete=false;
+      window.readBytes=0;
+      const slice=File.prototype.slice;
+      File.prototype.slice=function(...args){
+        const part=slice.apply(this,args);
+        window.readBytes+=part.size;
+        return part;
+      };
+      const send=WebSocket.prototype.send;
+      WebSocket.prototype.send=function(data){
+        if (typeof data==='string' && data.startsWith('{')) {
+          window.quickBytes=window.readBytes;
+          window.hashBeforeUpload=Boolean(JSON.parse(data).Hash);
+        } else if (typeof data==='string') {
+          window.finalDigest=data;
+        } else if (!window.firstBuffer) {
+          window.firstBuffer=window.readBytes;
+        }
+        return send.call(this,data);
+      };
       let last='',prev=0;
       new MutationObserver(()=>{
         if (bar.value<prev) window.reset=true;
@@ -146,29 +164,14 @@ async function run(){
         last=action;
       }).observe(detail,{childList:true,subtree:true});
     });
-    // Let the desktop poll between stages even on a fast loopback connection.
-    const hold=async pattern=>{
-      let release;
-      const gate=new Promise(resolve=>{release=resolve;});
-      await page.route(pattern,async route=>{
-        await gate;
-        await route.continue();
-      },{times:1});
-      return release;
-    };
     const multiple=size>4194304;
-    const releaseCheck=multiple && await hold('**/api/check');
     let releaseUpload;
     const gate=new Promise(resolve=>{releaseUpload=resolve;});
     if (multiple) link.plan=()=>({at:4194304,wait:gate});
     await page.locator('#start').click();
     if (multiple) {
-      await desk.getByText('Preparing on phone',{exact:true}).waitFor({timeout:15000});
-      assert.equal(await desk.locator('#percent').textContent(),'0%');
-      assert.equal(await desk.locator('#filename').textContent(),path.basename(file));
-      assert.equal(await desk.locator('#metrics').isVisible(),false);
-      releaseCheck();
       await desk.getByText('Receiving',{exact:true}).waitFor({timeout:180000});
+      await desk.waitForFunction(()=>document.querySelector('#received').value===4194304);
       assert.deepEqual(await desk.locator('#received').evaluate(bar=>[bar.value,bar.max]),[4194304,size]);
       assert.equal(await desk.locator('#metrics').isVisible(),true);
       assert.match(await desk.locator('#speed').textContent(),/^\d+(\.\d+)? [KM]?B\/s$/);
@@ -179,7 +182,14 @@ async function run(){
     await page.waitForFunction(()=>/Transfer complete|Paused|Some files need attention/.test(document.querySelector('#summary').textContent),null,{timeout:180000});
     console.log(engine,size,'bytes',link.uploads.length,'upload requests',await page.locator('#counts').textContent(),await page.locator('#list').textContent());
     assert.equal(await page.locator('#counts').textContent(),'1 saved · 0 skipped · 0 failed');
-    assert.equal(await digest(expected),await digest(file));
+    const original=await digest(file);
+    assert.equal(await digest(expected),original);
+    if(size>49152){
+      const reads=await page.evaluate(()=>[window.quickBytes,window.hashBeforeUpload,window.firstBuffer,window.readBytes,window.finalDigest]);
+      assert.deepEqual(reads,[49152,false,49152+Math.min(size,1048576),49152+size,original]);
+      assert.equal(link.streams,1);
+      console.log('PASS 48 KiB upfront, one streaming read, SHA-256 delivered after the bytes');
+    }
     assert.deepEqual(link.uploads,[{name:path.basename(file),offset:0,bytes:size}]);
     assert.equal(await page.locator('#last').textContent(),'Saved on PC · 2024/08 - August/IMG_4200.MOV');
     assert.equal(await page.evaluate(()=>window.earlyComplete),false,'reported 100% before the PC confirmed saving');

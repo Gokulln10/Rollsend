@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"time"
 )
 
@@ -29,12 +30,21 @@ func (s *receiver) handler() http.Handler {
 	root, _ := fs.Sub(assets, "web")
 	mux := http.NewServeMux()
 	mux.Handle("GET /", http.FileServerFS(root))
+	mux.HandleFunc("GET /api/stream", s.stream)
 	for _, p := range []string{"pair", "prepare", "check", "upload", "batch"} {
 		mux.HandleFunc("POST /api/"+p, s.api)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		connect := "'self'"
+		// Some browsers require an explicit WebSocket source. Limit it to
+		// the IPv4 address and port in this pairing link.
+		if host, port, err := net.SplitHostPort(r.Host); err == nil && net.ParseIP(host).To4() != nil {
+			if _, err := strconv.ParseUint(port, 10, 16); err == nil {
+				connect += " ws://" + r.Host
+			}
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src "+connect+"; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		mux.ServeHTTP(w, r)
 	})

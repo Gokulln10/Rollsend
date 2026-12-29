@@ -29,11 +29,11 @@ Leave the PC pairing page open and look under **Incoming transfers**. You can re
 
 When you send multiple files, **Batch progress** appears above the active transfers. Each file has its own progress, transfer speed and estimated time left. When both files are arriving, the PC also shows their combined speed. The upper bar counts bytes across your whole selection, including verified duplicates and the parts of both files already on disk. The file count increases only after the PC verifies each file. If any files fail, the batch stays below 100% until you retry them successfully.
 
-The batch estimate uses the current upload speed and the time taken to prepare, transfer and verify previous files. Preparation that overlaps an earlier upload counts only once. The estimate adjusts as Rollsend identifies duplicates. Pausing keeps the totals and clears the estimate. Resuming or retrying files in the same selection keeps the original batch. Choosing a new selection starts a new batch, and Rollsend still checks for partial files on disk.
+The batch estimate uses current upload speeds and the elapsed time for earlier files. Overlapping transfers count only once. The estimate adjusts as Rollsend identifies duplicates. Pausing keeps the totals and clears the estimate. Resuming or retrying files in the same selection keeps the original batch. Choosing a new selection starts a new batch, and Rollsend still checks for partial files on disk.
 
-- **Preparing on phone** means the phone is reading a large file to calculate its checksum. The PC can still show 0% while the phone's progress bar advances.
+- **Checking for a copy** looks for a prior transfer. **Checking full checksum** means there is a possible match. The phone reads the file to confirm whether the PC already has the same content.
 - **Receiving** counts bytes written to disk, including any bytes saved before an interruption. The phone can show more bytes sent while data is still in transit. Hover over the amounts on the PC to see exact byte counts.
-- **Transfer speed** averages recent writes to disk. **Est. time left** covers the remaining upload for the current file. It excludes phone preparation, verification and other files in the queue. The estimate updates as the connection changes and clears when the transfer stalls or finishes.
+- **Transfer speed** averages recent writes to disk. **Est. time left** covers the remaining upload for the current file. It excludes duplicate checks, verification and other files in the queue. The estimate updates as the connection changes and clears when the transfer stalls or finishes.
 - **Waiting for data** appears after 12 seconds without a new write during upload. Check that the phone is unlocked, Rollsend is in the foreground and Wi-Fi is connected. Tap **Resume** on the phone if paused.
 - **Verifying on PC** means all bytes have arrived. Wait for **Saved** and the path inside your selected folder. **Already on PC** shows the location of a verified existing copy.
 
@@ -50,28 +50,29 @@ New photos and videos go into subfolders of the location you choose. For example
 
 ## Large transfers and recovery
 
-Rollsend can stream two different files at once. As soon as one finishes, the next file can start. Files may finish in a different order from your selection. If two selected files are identical, the second waits for the first to finish before checking for a saved copy.
+Rollsend can stream two different files at once. As soon as one finishes, the next file can start. Files may finish in a different order from your selection. Files with matching samples and sizes take turns so they never write to the same partial at the same time.
 
 Parallel uploads can help when one transfer leaves bandwidth available. A single video still uses one stream. If your Wi-Fi is already busy or the phone gets warm, tap **Pause**, uncheck **Upload two files at once** and tap **Resume**. To compare speeds, use similar batches of new files or separate empty destination folders so duplicate detection doesn't skip the second run.
 
-The phone calculates one SHA-256 checksum per file, reading 4 MiB at a time to limit memory use. It can prepare the next file while uploads run. **Preparing next** and **Ready next** show that work on the phone.
+The phone starts with a quick duplicate check. It sends the size and a fingerprint of three 16 KiB samples from the start, middle and end of the file. Files up to 48 KiB fit entirely in the check. A possible match triggers a full SHA-256 comparison. Two files with matching samples can still be different, so Rollsend only skips a file after verifying the entire saved copy.
 
-The first half of the phone's progress bar covers preparation. A file prepared ahead can start at 50%. After checking for a duplicate, the browser streams the file to the PC in one upload request. The second half of the bar tracks bytes sent. It reaches 100% when the PC confirms **Saved on PC** or **Already on PC**.
+For a new file, the phone reads each buffer once and uses the same bytes for streaming and for a single SHA-256 checksum. A WebSocket carries the file and the final checksum over one connection. The PC independently hashes the complete file on disk before publishing it. The phone's progress bar tracks data sent and reserves 100% for the PC's confirmation. If the network blocks WebSockets, Rollsend can still use a conventional HTTP upload after calculating the checksum on the phone.
 
-- **Pause** stops both uploads and background preparation. Tap **Resume** to send just the bytes the PC still needs for each file. The PC keeps unfinished files in the selected folder's `.rollsend` subfolder and flushes writes to disk every 64 MiB and when each stream ends.
+- **Pause** stops both transfers. **Resume** rechecks the saved part locally on the phone to rebuild the checksum and sends only the missing bytes. The PC keeps unfinished files in the selected folder's `.rollsend` subfolder and flushes writes to disk every 64 MiB and when each stream ends.
+- If a connection drops after the data arrives but before the checksum, the PC keeps the complete partial file private. A fresh checksum can verify it without sending the file again.
 - If Wi-Fi drops, the phone tries to reconnect up to three times. Each time, it checks how many bytes the PC has before sending more. If the PC saved the file but the reply was lost, the phone can confirm the saved copy without sending it again.
 - The PC checks the complete file against the phone's checksum before saving it. If verification fails, the PC discards the bad copy and the phone automatically resends the entire file once. A second mismatch leaves the file under **Retry failed files**. Check that the original is available locally on the phone before retrying.
 - After closing the tab or restarting Rollsend, scan the current QR code and reselect the same files. Keep the same destination to resume partial uploads, including those from earlier versions.
 - Changing the destination stops an active upload. Tap **Resume** to send remaining files to the new location. Existing files and partial uploads stay in the old folder. Select it again to resume those partial files. Duplicate detection applies within each destination.
 - Work in batches that your phone's media picker handles comfortably. This is a manual transfer tool. It cannot enumerate your entire library, run dependable background backups or confirm every library item was selected.
 - Identical bytes previously saved through Rollsend are skipped, even if the sender changed the name. The PC checks the recorded copy again. If you move or rename files on the PC, they may be sent again. Different files sharing a name get numbered suffixes.
-- Leave the .rollsend subfolder in place. It holds unfinished uploads and the duplicate index. Abandoned partial uploads consume disk space. With Rollsend stopped, deleting a .part file discards that file's resume point.
+- Leave the .rollsend subfolder in place. It holds unfinished uploads, the duplicate index and sample hints. Rollsend checks older backups by size and full checksum until it has learned their samples. Abandoned partial uploads consume disk space. With Rollsend stopped, deleting a .part file discards that file's resume point.
 - Check available disk space before starting. Use a local NTFS folder. Rollsend uses hard links to publish verified files without overwriting others. Avoid synced folders if you want files to stay local.
 - Files match the bytes provided by the browser. A phone may convert formats, omit metadata or supply only part of a Live Photo. Cloud-only items may need downloading on the phone. Keep originals until you independently verify your backup.
 
 ## Connection and privacy
 
-Transfers use unencrypted HTTP. Use only a trusted private LAN. Anyone with the current pairing link can upload and consume disk space. The receiver listens on private IPv4 interfaces including private VPN adapters. Do not forward the port. Uploaded files are not served by the web app.
+Transfers use unencrypted HTTP and WebSockets. Use only a trusted private LAN. Anyone with the current pairing link can upload and consume disk space. The receiver listens on private IPv4 interfaces including private VPN adapters. Do not forward the port. Uploaded files are not served by the web app.
 
 If pairing fails, check the private Windows Firewall rule, Wi-Fi client isolation, guest networks and VPNs. Restart after changing networks. To see startup errors, open PowerShell in the extracted folder and run .\Rollsend.exe.
 
@@ -81,7 +82,7 @@ For a different folder or port, start from PowerShell with
 
 ## Development
 
-Go 1.27.5, vendored QR encoder and image metadata reader, and embedded js-sha256 0.11.1. No network dependencies at runtime.
+Go 1.27.5, vendored QR encoder, image metadata reader and Gorilla WebSocket, and embedded js-sha256 0.11.1. No network dependencies at runtime.
 
     go test ./...
     go vet ./...
@@ -91,17 +92,17 @@ The browser integration test uses Node, locally installed Chrome and synthetic f
 
     mkdir -p .build
     go build -o .build/rollsend .
-    npm install --prefix .build --ignore-scripts playwright-core jsqr pngjs
+    npm install --prefix .build --ignore-scripts playwright-core jsqr pngjs ws
     NODE_PATH="$PWD/.build/node_modules" node tests/browser.cjs
 
 
-To test large transfers locally, run `ROLLSEND_LARGE_TEST=1 go test ./...`. The browser test below uses a synthetic 500 MiB QuickTime file on disk. It checks for a single upload request, PC confirmation, byte integrity and progress throughout the transfer.
+To test large transfers locally, run `ROLLSEND_LARGE_TEST=1 go test ./...`. The browser test below uses a synthetic 500 MiB QuickTime file on disk. It checks the 48 KiB sample limit, one full read while streaming, the final checksum, PC confirmation, byte integrity and progress throughout the transfer.
 
     NODE_PATH="$PWD/.build/node_modules" TEST_MIB=500 node tests/video.cjs chrome
     node .build/node_modules/playwright-core/cli.js install webkit
     NODE_PATH="$PWD/.build/node_modules" TEST_MIB=500 node tests/video.cjs webkit
 
-Add `TEST_PIPELINE=1` to either browser command to hold the first file mid-upload, check that the next video finishes preparing locally, and verify all three files arrive in order with identical bytes.
+Add `TEST_PIPELINE=1` to either browser command to hold the first file mid-upload, check that the next video waits for its turn in sequential mode, and verify all three files arrive in order with identical bytes.
 
 Use `TEST_RECOVERY=1` to interrupt a video with a damaged prefix, verify the exact resume offset and check that the browser resends the whole file after the checksum mismatch.
 

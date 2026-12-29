@@ -19,7 +19,10 @@ func (b batchProgress) priorFiles() int64 {
 }
 
 func readBatch(r *http.Request, size int64) *batchProgress {
-	value := r.Header.Get("X-Rollsend-Batch")
+	return parseBatch(r.Header.Get("X-Rollsend-Batch"), size)
+}
+
+func parseBatch(value string, size int64) *batchProgress {
 	var b batchProgress
 	const maxSafe = 1<<53 - 1 // largest exact integer in the browser
 	if value == "" || len(value) > 512 || json.Unmarshal([]byte(value), &b) != nil ||
