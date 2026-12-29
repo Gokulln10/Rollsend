@@ -56,9 +56,21 @@ label{display:block;color:#f6f9f1;font-weight:600;margin:18px 0 7px}
 input,button{border:0;border-radius:10px;padding:11px 13px;font:inherit;font-size:15px}
 input{flex:1 1 175px;min-width:0;color:#102e30}
 button{font-weight:650;background:#bcf485;color:#102e30;cursor:pointer}
-#browse{background:#d6e7e4}
+#browse,#pickInbox{background:#d6e7e4}
 button:disabled{opacity:.5;cursor:default}
 #status{margin-top:10px}
+#originals{margin-top:20px;background:#1b4042;border-radius:22px;padding:20px 26px;overflow-wrap:anywhere}
+#originals summary{font-weight:650;cursor:pointer;font-size:18px;color:#bcf485}
+#originals ol{margin:14px 0;padding-left:21px;font-size:14px}
+#originals li+li{margin-top:8px}
+#originals code{display:inline-block;background:#102e30;color:#bcf485;padding:2px 6px;border-radius:4px;user-select:all}
+#originals .row{margin:8px 0}
+#originals form{padding:0}
+#importStatus{margin-top:14px;font-weight:650}
+#importBar{margin-top:12px;color:#bcf485;background:#345758}
+#importBar::-webkit-progress-bar{background:#345758}
+#importErrors,#importProblem{color:#ffcf95;font-size:14px;white-space:pre-line}
+#iphoneTip{color:#bcf485;text-underline-offset:3px}
 #pairing{text-align:center}
 #pairing p{margin:6px 0 18px}
 article{max-width:290px;margin:0 auto 20px}
@@ -73,7 +85,7 @@ small{display:block;font-size:12px;user-select:all}
 @media(max-width:780px){
  body{padding:18px 14px;max-width:620px}
  main{grid-template-columns:minmax(0,1fr)}
- section,form{padding:20px}
+ section,form,#originals{padding:20px}
  #batch{margin:-20px -20px 18px;padding:18px 20px}
  h1{font-size:26px}
 }
@@ -124,9 +136,38 @@ small{display:block;font-size:12px;user-select:all}
 {{if .Windows}}<button id="browse" type="button">Choose folder…</button>{{end}}
 <button id="save" type="submit" disabled>Save</button>
 </div>
-<p role="status" id="status">{{if .Warning}}{{.Warning}}{{else}}Changing folders pauses any transfer in progress.{{end}}</p>
+<p role="status" id="status">{{if .Warning}}{{.Warning}}{{else}}Changing folders pauses phone uploads and stops PC imports.{{end}}</p>
 </form>
 {{if .Links}}
+<details id="originals">
+<summary>Import iPhone originals</summary>
+<p>Send directly from Photos over Wi-Fi without a browser conversion.</p>
+<ol>
+<li>On this PC, create a separate inbox, such as <b>D:\iPhone Inbox</b>. Right-click it → Show more options → Give access to → Specific people. Give your Windows account Read/Write access on your private network. Keep your backup folder private.</li>
+<li>On iPhone, open <b>Files → Browse → … → Connect to Server</b>. Enter the address for your home network (<span id="servers"></span>). Sign in as a Registered User with your Windows username and password.</li>
+<li>In <b>Photos</b>, select a batch → Share → <b>Export Unmodified Originals</b>. Save to a new folder in the shared inbox under Locations. Wait for the export to finish successfully before importing.</li>
+</ol>
+<form id="importForm">
+<label for="inbox">Shared inbox on this PC</label>
+<div class="row">
+<input id="inbox" name="folder" placeholder="D:\iPhone Inbox" required spellcheck="false" autocomplete="off">
+{{if .Windows}}<button id="pickInbox" type="button">Choose inbox…</button>{{end}}
+</div>
+<p>Choose the inbox or a finished batch folder. Rollsend includes subfolders, leaves the source files intact and verifies each copy against the inbox file. Allow space for both copies.</p>
+<div class="row">
+<button id="importStart" type="submit">Import originals</button>
+<button id="importStop" type="button" hidden>Stop after this file</button>
+</div>
+</form>
+<div id="importProblem" role="alert"></div>
+<div id="importResult" hidden>
+<div id="importStatus" role="status"></div>
+<progress id="importBar" aria-label="Files processed" hidden></progress>
+<p id="importCounts"></p>
+<p id="importErrors"></p>
+<p id="importTarget"></p>
+</div>
+</details>
 <section id="recent" hidden><h2>Recent files</h2><ul id="history"></ul></section>
 {{end}}
 </div>
@@ -135,12 +176,13 @@ small{display:block;font-size:12px;user-select:all}
 <h2>Pair your phone</h2>
 <p>Connect to the same home network and scan with your phone camera.</p>
 {{range $i,$url:=.Links}}<article><img width="260" src="{{$.Key}}/{{$i}}" alt="Pairing QR"><small>{{$url}}</small></article>{{end}}
+<p>iPhone browsers may convert files.<br><a id="iphoneTip" href="#originals">Import unmodified originals</a></p>
 <footer>Keep the console open during transfers. Anyone with the link can upload until you close it. Transfers use unencrypted HTTP. Use a trusted network.</footer>
 </section>
 {{end}}
 </main>
 <script>
-const form = document.querySelector('form');
+const form = document.querySelector('#destination');
 const folder = document.querySelector('#folder');
 const save = document.querySelector('#save');
 const browse = document.querySelector('#browse');
@@ -151,6 +193,8 @@ const initialMessage = notice.textContent;
 function changed() {
   const pending = folder.value !== active;
   save.disabled = !pending || !folder.value;
+  const originals = document.querySelector('#originals');
+  if (originals) originals.hidden = pending;
   if (pairing) pairing.hidden = pending;
   notice.textContent = pending ? 'Unsaved path. Click Save before starting a transfer.' : initialMessage;
 }
@@ -182,14 +226,98 @@ form.onsubmit = event => {
 };
 
 const el = id => document.getElementById(id);
+function setupImport() {
+  const panel = el('originals'), source = el('inbox'), pick = el('pickInbox');
+  const begin = el('importStart'), stop = el('importStop'), problem = el('importProblem');
+  const servers = [...pairing.querySelectorAll('article small')].map(node=>new URL(node.textContent).hostname);
+  for (const host of servers) {
+    const code = document.createElement('code');
+    code.textContent = 'smb://'+host;
+    el('servers').append(host===servers[0] ? '' : ' or ',code);
+  }
+  el('iphoneTip').onclick = ()=>{ panel.open = true; };
+  function busy(value) {
+    source.disabled = begin.disabled = value;
+    if (pick) pick.disabled = value;
+  }
+  async function post(path,body) {
+    const res = await fetch(location.pathname+'/'+path,{method:'POST',body});
+    if (!res.ok) throw new Error(await res.text());
+    return res;
+  }
+  function renderImport(report) {
+    busy(report.Running);
+    begin.hidden = report.Running;
+    stop.hidden = !report.Running;
+    stop.disabled = report.Stopping;
+    if (!report.Folder) return;
+    if (report.Running || !source.value) source.value = report.Folder;
+    el('importResult').hidden = false;
+    el('importStatus').textContent = report.Stopping ? 'Stopping after this file…' : report.Message;
+    const done = report.Saved+report.Skipped+report.Failed;
+    el('importBar').hidden = !report.Total;
+    el('importBar').max = report.Total || 1;
+    el('importBar').value = done;
+    el('importCounts').textContent = done+' of '+report.Total+' processed · '+report.Saved+' saved · '+
+      report.Skipped+' duplicates · '+report.Failed+' failed · '+report.Ignored+' ignored';
+    const errors = report.Errors || [];
+    el('importErrors').textContent = errors.join('\n')+(errors.length<report.Failed ? '\nSee the console for more errors.' : '');
+    el('importTarget').textContent = report.Folder+' → '+report.Destination;
+  }
+  let timer;
+  async function checkImport(initial=false) {
+    clearTimeout(timer);
+    try {
+      const res = await fetch(location.pathname+'/import',{cache:'no-store'});
+      if (!res.ok) throw new Error();
+      const report = await res.json();
+      if (initial && report.Folder) panel.open = true;
+      renderImport(report);
+      if (report.Running) timer = setTimeout(checkImport,750);
+    } catch {
+      problem.textContent = 'Cannot check the import. Refresh this page to reconnect.';
+      busy(false);
+    }
+  }
+  if (pick) pick.onclick = async ()=>{
+    problem.textContent = '';
+    busy(true);
+    try {
+      const result = await (await post('inbox')).text();
+      if (result) source.value = JSON.parse(result);
+    } catch (err) { problem.textContent = err.message; }
+    finally { busy(false); }
+  };
+  el('importForm').onsubmit = async event=>{
+    event.preventDefault();
+    problem.textContent = '';
+    if (folder.value!==active) return changed();
+    busy(true);
+    try {
+      await post('import',new URLSearchParams({folder:source.value,version:el('monitor').dataset.destination,
+        zone:Intl.DateTimeFormat().resolvedOptions().timeZone || ''}));
+    } catch (err) { problem.textContent = err.message; }
+    await checkImport();
+  };
+  stop.onclick = async ()=>{
+    stop.disabled = true;
+    try { await post('stop-import'); }
+    catch (err) { problem.textContent = err.message; stop.disabled = false; }
+  };
+  busy(true);
+  checkImport(true);
+}
+if (pairing) setupImport();
 const waitSeconds = 12;
 const labels = {
+  hashing:'Reading inbox file', importError:'Import failed',
   candidate:'Checking full checksum', preparing:'Checking on phone', checking:'Checking for a copy', verifying:'Verifying on PC',
   paused:'Paused', phoneError:'Could not send',
   saved:'Saved', duplicate:'Already on PC', corrupt:'Verification failed',
   failed:'Could not save', unavailable:'Folder unavailable'
 };
 function stage(file) {
+  if (file.Local && file.Status === 'upload') return 'Copying to backup';
   if (file.Status === 'preparing' && file.IdleSeconds >= 60) return 'Waiting for phone';
   if (file.Status !== 'upload') return labels[file.Status];
   if (file.IdleSeconds >= waitSeconds) return 'Waiting for data';
@@ -210,6 +338,12 @@ function duration(seconds) {
   return Math.floor(minutes/60)+'h '+minutes%60+'m';
 }
 function description(file) {
+  if (file.Local) {
+    if (file.Status==='hashing') return 'Calculating the checksum of the file in the shared inbox.';
+    if (file.Status==='upload') return 'Copying the inbox file into your backup.';
+    if (file.Status==='importError' || file.Status==='failed') return 'Check the iPhone import results below.';
+    if (file.Status==='corrupt') return 'The copy failed verification. Check the import results below.';
+  }
   const seconds = file.IdleSeconds;
   switch (file.Status) {
     case 'paused': return 'Tap Resume on your phone to continue transferring.';
@@ -290,8 +424,8 @@ function renderFile(file, index, multiple) {
   const field = id=>el(id+(index ? '2' : ''));
   const {Status, Size, Received, BytesPerSecond} = file;
   const stalled = Status === 'upload' && !receiving(file);
-  (index ? secondary : primary).classList.toggle('warning', stalled || ['corrupt','failed','unavailable','phoneError'].includes(Status));
-  field('fileHeading').textContent = multiple ? 'Transfer '+(index+1) : file.Batch ? 'Current file' : 'Incoming transfers';
+  (index ? secondary : primary).classList.toggle('warning', stalled || ['corrupt','failed','unavailable','phoneError','importError'].includes(Status));
+  field('fileHeading').textContent = file.Local ? 'PC import' : multiple ? 'Transfer '+(index+1) : file.Batch ? 'Current file' : 'Incoming transfers';
   if (field('stage').textContent !== stage(file)) field('stage').textContent = stage(file);
   field('filename').textContent = file.Name || 'Incoming file';
   field('activity').textContent = description(file);

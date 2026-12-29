@@ -1,6 +1,6 @@
 # Rollsend for Windows x64
 
-Copy photos and videos from a phone browser to a Windows PC over a trusted home network. No account or phone installation is needed.
+Copy photos and videos to a Windows PC over your home network without installing a phone app. Use the QR code for browser uploads. For unmodified iPhone originals, use the [shared inbox](#import-iphone-originals-over-wi-fi).
 
 ## One-click Windows updates
 
@@ -14,7 +14,7 @@ Run `.\Update-and-Run.bat --download-only` to update without launching. Updates 
 
 [Download the latest Windows x64 ZIP](https://github.com/Gokulln10/Rollsend/releases/latest/download/Rollsend-Windows-x64.zip) and extract it. The ZIP includes the updater. Each tested build of the current `main` branch publishes a [GitHub Release](https://github.com/Gokulln10/Rollsend/releases) with a checksum. Other branches only produce build artifacts.
 
-## First transfer
+## First browser transfer
 
 1. Start the app with Update-and-Run.bat or extract the downloaded ZIP and run Rollsend.exe. This is an unsigned development build. Windows may display a warning. Only allow network access on private networks.
 2. Leave the console running. The pairing page opens in the default PC browser. If it doesn't, copy the local address printed in the console into that browser.
@@ -22,6 +22,25 @@ Run `.\Update-and-Run.bat --download-only` to update without launching. Updates 
 4. Connect the phone to the same home network. The PC can use Ethernet. Scan the QR code with your phone camera. If several codes appear, pick the one matching your PC's Wi-Fi or Ethernet IPv4 address. You can check this with ipconfig.
 5. Tap **Select photos & videos** and choose a small test batch. **Upload two files at once** is enabled for multiple files. Uncheck it for sequential uploads. Tap **Start transfer** and keep the browser in front, the phone unlocked and the PC awake. Check that a photo and a video open on the PC before sending a large batch.
 6. Open the selected folder in File Explorer to see your files. The phone shows the confirmed path within that folder. For a batch, expand **File locations on PC**. The console lists full paths for saved files and duplicates. Close the console or press Ctrl+C to stop accepting uploads and invalidate the QR link.
+
+## Import iPhone originals over Wi-Fi
+
+An iPhone browser can convert a video or photo before Rollsend sees it. To keep the original files, export from Photos directly to a shared folder on the PC. Files connects to the PC and lets you choose that folder. You do not need to save a second copy of your camera roll on your phone.
+
+### Set up once
+
+1. On Windows, create a separate inbox such as `D:\iPhone Inbox`. Choose your usual **private** backup folder in Rollsend, for example `D:\Phone Backup`. Neither folder can be inside the other. Allow disk space for the inbox and the organized copies.
+2. On your trusted private network, enable Windows file sharing. Right-click the inbox in File Explorer → **Show more options → Give access to → Specific people**. Share only the inbox with a password-protected Windows account that has **Read/Write** access. Keep password-protected sharing on. Rollsend does not change your shares, accounts or firewall settings. See [Microsoft's folder sharing instructions](https://support.microsoft.com/en-us/windows/experience/connectivity-networking/file-sharing-over-a-network-in-windows).
+3. On Rollsend's PC page, expand **Import iPhone originals**. On the iPhone, open **Files → Browse → … → Connect to Server** and enter the displayed `smb://` address for your home network. Choose **Registered User**, enter your Windows username and account password, and open the inbox. Windows Hello PINs are for signing in on the PC. [Apple's file server guide](https://support.apple.com/en-ie/guide/iphone/iphe9aff429a/ios) explains how to reconnect.
+
+### Send and import a batch
+
+1. Start with one photo and one video. In **Photos**, select the items → **Share → Export Unmodified Original** (or **Export Unmodified Originals**). Go back to **Locations** if needed, choose the Windows server and save into the inbox. For later batches, create a fresh subfolder to avoid overwriting repeated camera filenames. This exports the version before edits. iCloud-only items may need to download. See [Apple's export instructions](https://support.apple.com/en-gb/111762).
+2. Wait for the export to finish successfully. If it fails, re-export the affected items into a fresh folder before importing. The phone sends the files using Windows file sharing (SMB). Rollsend cannot show progress, resume, or validate the phone's original bytes during this step. A closed, incomplete export can look like a finished file.
+3. On the PC under **Import iPhone originals**, click **Choose inbox…** and select the local inbox or the finished batch subfolder. Click **Import originals**. Rollsend scans subfolders, leaves the source files untouched, checks for duplicates and verifies the backup against each inbox file using SHA-256. It uses the same year/month rules as browser uploads, with the PC time zone for UTC-only movie dates. Any still and motion files exported for a Live Photo are copied as separate files.
+4. Check the counts, any errors and the saved files before clearing the inbox or deleting phone originals. You can refresh the page or **Stop after this file**. Restart an import by selecting the same folder again. Verified duplicates are skipped and interrupted PC copies can resume. Unsupported files, links and dot-prefixed files are ignored. Dot-prefixed folders are skipped. Failed files stay in the inbox for retry.
+
+The QR code is a separate transfer option. It is not required for an inbox import.
 
 ## Watch a video arrive on the PC
 
@@ -72,7 +91,7 @@ For a new file, the phone reads each buffer once and uses the same bytes for str
 
 ## Connection and privacy
 
-Transfers use unencrypted HTTP and WebSockets. Use only a trusted private LAN. Anyone with the current pairing link can upload and consume disk space. The receiver listens on private IPv4 interfaces including private VPN adapters. Do not forward the port. Uploaded files are not served by the web app.
+Browser transfers use unencrypted HTTP and WebSockets. Use only a trusted private LAN. Anyone with the current pairing link can upload and consume disk space. The receiver listens on private IPv4 interfaces including private VPN adapters. Do not forward the port. Uploaded files are not served by the web app. Inbox imports can only be started from the PC page. Access to the shared inbox is managed separately by Windows.
 
 If pairing fails, check the private Windows Firewall rule, Wi-Fi client isolation, guest networks and VPNs. Restart after changing networks. To see startup errors, open PowerShell in the extracted folder and run .\Rollsend.exe.
 
@@ -110,3 +129,8 @@ The parallel upload tests hold two requests open, pause both, resume from differ
 
     NODE_PATH="$PWD/.build/node_modules" node tests/parallel.cjs chrome
     NODE_PATH="$PWD/.build/node_modules" node tests/parallel.cjs webkit
+
+The desktop import tests use a temporary inbox and an independent backup. They check duplicate imports, folder separation, dates, source integrity, errors and refreshing the dashboard. Set `ROLLSEND_TEST_HEIC` to the imagemeta test fixture `testdata/images/iphone.heic` to exercise HEIC capture metadata.
+
+    NODE_PATH="$PWD/.build/node_modules" TEST_MIB=577 node tests/import.cjs chrome
+    NODE_PATH="$PWD/.build/node_modules" node tests/import.cjs webkit

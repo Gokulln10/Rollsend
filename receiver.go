@@ -33,6 +33,7 @@ type media struct {
 	Name, Hash, Sample, TimeZone string
 	Size                         int64
 	batch                        *batchProgress
+	local                        bool
 }
 type reply struct {
 	Offset int64

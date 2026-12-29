@@ -92,8 +92,12 @@ func browseFolder(ctx context.Context, current string) (string, error) {
  Add-Type -AssemblyName System.Windows.Forms
  [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
  $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
- $dialog.Description = 'Choose where to save incoming Rollsend photos and videos'
- $dialog.SelectedPath = $env:ROLLSEND_CURRENT
+ if ($env:ROLLSEND_CURRENT) {
+   $dialog.Description = 'Choose where to save incoming Rollsend photos and videos'
+   $dialog.SelectedPath = $env:ROLLSEND_CURRENT
+ } else {
+   $dialog.Description = 'Choose the shared inbox or a finished batch to import'
+ }
  $owner = New-Object System.Windows.Forms.Form
  $owner.TopMost = $true
  $owner.ShowInTaskbar = $false
@@ -163,8 +167,9 @@ func (s *receiver) desktop(key string, urls []string, prefs, initial, warning st
 		w.WriteHeader(http.StatusNoContent)
 	}
 	var picking sync.Mutex
+	s.importRoutes(mux, key)
 	if pick != nil {
-		mux.HandleFunc("POST "+key+"/browse", func(w http.ResponseWriter, r *http.Request) {
+		browse := func(w http.ResponseWriter, r *http.Request) {
 			if !picking.TryLock() {
 				http.Error(w, "The folder picker is already open.", 409)
 				return
@@ -173,6 +178,12 @@ func (s *receiver) desktop(key string, urls []string, prefs, initial, warning st
 			s.mu.Lock()
 			current := s.folder
 			s.mu.Unlock()
+			inbox := r.URL.Path == key+"/inbox"
+			if inbox {
+				current = ""
+			} else if current == "" {
+				current = initial
+			}
 			dir, err := pick(r.Context(), current)
 			if err != nil {
 				http.Error(w, "Could not open the folder picker. Paste a folder path instead.", 500)
@@ -183,8 +194,17 @@ func (s *receiver) desktop(key string, urls []string, prefs, initial, warning st
 				w.WriteHeader(http.StatusOK)
 				return
 			}
+			if inbox {
+				// The PC must explicitly start an import. Browsing the inbox
+				// never switches the backup destination or changes file sharing.
+				w.Header().Set("Content-Type", "application/json")
+				json.NewEncoder(w).Encode(dir)
+				return
+			}
 			activate(w, dir)
-		})
+		}
+		mux.HandleFunc("POST "+key+"/browse", browse)
+		mux.HandleFunc("POST "+key+"/inbox", browse)
 	}
 	mux.HandleFunc("POST "+key+"/folder", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 8192)

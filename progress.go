@@ -21,6 +21,7 @@ type transfer struct {
 	Size, Received, IdleSeconds int64
 	BytesPerSecond              float64
 	Batch                       *batchProgress `json:",omitempty"`
+	Local                       bool           `json:",omitempty"`
 }
 
 // Measure between confirmed writes. The first upload offset after a check
@@ -91,6 +92,7 @@ func (l *transferLog) update(key string, m media, result reply) {
 		t.Name = m.Name
 	}
 	t.Batch = m.batch
+	t.Local = m.local
 	now := time.Now()
 	t.BytesPerSecond = t.nextSpeed(result, now)
 	t.Status, t.Path = result.Status, result.Name

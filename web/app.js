@@ -2,6 +2,8 @@
 const el = id => document.getElementById(id);
 const choose = el('choose'), files = el('files'), start = el('start');
 const token = location.hash.slice(1);
+el('iphone').hidden = !(/iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1));
 // A new QR code can open in the same tab with only the fragment changed.
 window.addEventListener('hashchange', () => location.reload());
 const phoneZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
