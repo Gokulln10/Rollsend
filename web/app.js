@@ -5,7 +5,8 @@ const token = location.hash.slice(1);
 // A new QR code can open in the same tab with only the fragment changed.
 window.addEventListener('hashchange', () => location.reload());
 const phoneZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-const chunkSize = 4 * 1024 * 1024;
+const hashBlockSize = 4 * 1024 * 1024;
+const reconnectDelays = [1000, 2000, 4000];
 let queue = [], running = false, paused = false, saved = 0, skipped = 0, failures = [];
 let batch;
 let destination = '';
@@ -80,7 +81,7 @@ function prepareNext(file) {
       }
     };
     watch();
-    worker.postMessage({file,chunkSize});
+    worker.postMessage({file,hashBlockSize});
     el('next').textContent = 'Preparing next · '+file.name;
   } catch {
     fallback();
@@ -97,14 +98,18 @@ function batchSummary() {
   });
 }
 
+function requestHeaders(transfer) {
+  const headers = {Authorization:'Bearer '+token,'X-Rollsend-Destination':destination};
+  if (transfer) headers['X-Rollsend-Transfer'] = transfer;
+  if (transfer && batch.total>1) headers['X-Rollsend-Batch'] = batchSummary();
+  return headers;
+}
+
 async function post(path, body, transfer) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), path==='batch' ? 1500 : 180000);
   try {
-    const headers = {Authorization:'Bearer '+token,'X-Rollsend-Destination':destination};
-    if (transfer) headers['X-Rollsend-Transfer'] = transfer;
-    if (transfer && batch.total>1) headers['X-Rollsend-Batch'] = batchSummary();
-    const res = await fetch('/api/'+path, {method:'POST', headers, body, signal:controller.signal});
+    const res = await fetch('/api/'+path, {method:'POST',headers:requestHeaders(transfer),body,signal:controller.signal});
     if (!res.ok) throw Object.assign(new Error(await res.text()), {code:res.status});
     return res.status === 204 ? null : await res.json();
   } finally { clearTimeout(timeout); }
@@ -112,7 +117,7 @@ async function post(path, body, transfer) {
 
 // A pause or a local file read failure can happen before the first upload request.
 async function notifyBatch(file, paused) {
-  if (batch.total<2) return;
+  if (batch.total<2 && !paused) return;
   const body = JSON.stringify({Name:file.name,Size:file.size,Paused:paused});
   await post('batch',body,fileInfo(file).transfer).catch(()=>{});
 }
@@ -160,10 +165,9 @@ choose.onclick = () => {
   files.click();
 };
 
-// Sending an ArrayBuffer avoids a second, browser-managed file read during
-// fetch. Never send or hash a short read from the phone's media provider.
+// Hash incrementally without loading an entire video into JavaScript memory.
 async function readPiece(file,pos) {
-  const end = Math.min(pos+chunkSize,file.size);
+  const end = Math.min(pos+hashBlockSize,file.size);
   for (let attempt=0; attempt<3; attempt++) {
     try {
       const buffer = await file.slice(pos,end).arrayBuffer();
@@ -185,10 +189,55 @@ function recordLocation(result) {
   el('locations').hidden = el('paths').childElementCount < 2;
 }
 
+// XHR reports upload progress for a native File/Blob body. It may have sent
+// more than the PC saved, so only a fresh /check can supply a resume offset.
+let activeUpload;
+async function upload(file, offset, info, retry) {
+  const params = new URLSearchParams({hash:info.hash,size:file.size,offset,name:file.name,zone:phoneZone || ''});
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST','/api/upload?'+params);
+  for (const [key,value] of Object.entries(requestHeaders(info.transfer))) xhr.setRequestHeader(key,value);
+  xhr.setRequestHeader('Content-Type','application/octet-stream');
+  let timer;
+  const watch = ()=>{
+    clearTimeout(timer);
+    timer = setTimeout(()=>xhr.abort(),180000);
+  };
+  const total = size(file.size);
+  const progress = loaded=>{
+    watch();
+    const sent = Math.min(file.size,offset+loaded);
+    el('bar').value = 0.5 + 0.49 * sent / file.size;
+    el('detail').textContent = sent===file.size ? 'Waiting for PC verification…'
+      : (retry ? 'Retrying after checksum mismatch' : 'Sending to PC')+' · '+size(sent)+' of '+total+' sent';
+  };
+  activeUpload = xhr;
+  try {
+    return await new Promise((resolve,reject)=>{
+      xhr.upload.onprogress = e=>progress(e.loaded);
+      xhr.upload.onload = ()=>progress(file.size-offset);
+      xhr.onabort = ()=>reject(new DOMException('Upload stopped','AbortError'));
+      xhr.onerror = ()=>reject(new TypeError('Connection lost'));
+      xhr.onload = ()=>{
+        if (xhr.status!==200) {
+          reject(Object.assign(new Error(xhr.responseText),{code:xhr.status}));
+          return;
+        }
+        try { resolve(JSON.parse(xhr.responseText)); }
+        catch { reject(new TypeError('Missing receipt')); }
+      };
+      progress(0);
+      xhr.send(offset ? file.slice(offset) : file);
+    });
+  } finally {
+    clearTimeout(timer);
+    activeUpload = null;
+  }
+}
+
 async function send(file) {
   const bar = el('bar');
   const detail = el('detail');
-  const total = size(file.size);
   el('next').textContent = '';
   if (!file.size) throw new Error('Empty file');
   // Preparation and transmission each process the whole file. Keep one
@@ -203,7 +252,7 @@ async function send(file) {
     showPreparation(file,job?.read || 0);
     // Help the PC explain the wait for large videos. Uploads never depend
     // on this optional notice or count it as received file data.
-    if (file.size > chunkSize) {
+    if (file.size > hashBlockSize) {
       post('prepare',JSON.stringify({Name:file.name,Size:file.size}),transfer).catch(()=>{});
     }
     if (job) await job.ready;
@@ -211,7 +260,7 @@ async function send(file) {
   }
   if (!info.hash) {
     const hash = sha256.create();
-    for (let pos=0; pos<file.size; pos+=chunkSize) {
+    for (let pos=0; pos<file.size; pos+=hashBlockSize) {
       if (paused) return;
       const bytes = await readPiece(file,pos);
       hash.update(new Uint8Array(bytes));
@@ -222,30 +271,16 @@ async function send(file) {
   if (paused) return;
   bar.value = 0.5;
   prepareNext(queue[1]);
-  const id = info.hash;
-  const meta = JSON.stringify({Name:file.name,Size:file.size,Hash:id,TimeZone:phoneZone});
+  const meta = JSON.stringify({Name:file.name,Size:file.size,Hash:info.hash,TimeZone:phoneZone});
   detail.textContent = 'Checking for a copy on your PC…';
-  for (let attempt=0; !paused; attempt++) {
+  let reconnects = 0, retrying = false;
+  while (!paused) {
     try {
       let result = await post('check',meta,transfer);
-      const fromStart = fresh && attempt===0 && result.Offset===0;
-      while (result.Status === 'upload' && result.Offset < file.size) {
+      const fromStart = fresh && !reconnects && !retrying && result.Offset===0;
+      if (result.Status === 'upload') {
         if (paused) return;
-        const pos = result.Offset;
-        bar.value = 0.5 + 0.49 * pos / file.size;
-        detail.textContent = pos ? 'Sending to PC · '+size(pos)+' of '+total+' received' : 'Starting upload to PC…';
-        const bytes = await readPiece(file,pos);
-        if (paused) return;
-        const params = new URLSearchParams({hash:id,size:file.size,offset:pos});
-        const last = pos + bytes.byteLength === file.size;
-        if (last) {
-          params.set('name',file.name);
-          params.set('zone',phoneZone || '');
-          detail.textContent = 'Finishing upload and verifying on PC…';
-        }
-        result = await post('chunk?'+params,bytes,transfer);
-        // Older receivers require a separate request to finish the file.
-        if (last && result.Status==='upload') result = await post('check',meta,transfer);
+        result = await upload(file,result.Offset,info,retrying);
       }
       if (result.Status === 'saved' || result.Status === 'duplicate') {
         // Count only time spent at the front of the queue. Preparation that
@@ -257,15 +292,23 @@ async function send(file) {
         recordLocation(result);
         return result.Status;
       }
-      // A failed checksum is not a network interruption. Do not silently
-      // retransmit an entire video and reset the progress bar.
+      if (result.Status !== 'corrupt') throw new Error('Unexpected response from PC.');
+      // The PC has removed the invalid partial file. Reuse the original digest
+      // for one complete retransmission, independent of the network retry limit.
+      if (!retrying) {
+        retrying = true;
+        detail.textContent = 'Verification failed. Retrying the entire file…';
+        bar.value = 0.5;
+        continue;
+      }
       delete info.hash;
-      throw new Error('The PC could not verify this file. Retry it or reselect the original.');
+      throw new Error('Verification failed twice. Check the original on your phone, then retry.');
     } catch (err) {
+      if (paused) return;
       const retryable = err.name==='TypeError' || err.name==='AbortError' || [409,422].includes(err.code);
-      if (!retryable || attempt>=3) throw err;
+      if (!retryable || reconnects>=reconnectDelays.length) throw err;
       detail.textContent = 'Reconnecting…';
-      await sleep(1000 * 2**attempt);
+      await sleep(reconnectDelays[reconnects++]);
     }
   }
 }
@@ -273,6 +316,7 @@ async function send(file) {
 start.onclick = async () => {
   if (running) {
     paused = true;
+    activeUpload?.abort();
     stopPreparation();
     start.disabled = true;
     start.textContent = 'Pausing…';

@@ -7,7 +7,7 @@ import (
 )
 
 // The desktop must be able to read progress while the receiver holds its
-// filesystem lock to sync a chunk or verify a large video.
+// filesystem lock to sync a partial file or verify a large video.
 type transferLog struct {
 	mu      sync.Mutex
 	version string
@@ -39,7 +39,7 @@ func (t *transfer) nextSpeed(result reply, now time.Time) float64 {
 		return rate
 	}
 	// Smooth Wi-Fi bursts over about three seconds, independent of how
-	// frequently chunks arrive or the desktop page refreshes.
+	// frequently the receiver reports writes or the desktop page refreshes.
 	return rate + (t.BytesPerSecond-rate)*math.Exp(-seconds/3)
 }
 

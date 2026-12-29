@@ -40,7 +40,7 @@ func (s *receiver) batchNotice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	note.batch = readBatch(r, note.Size)
-	if note.batch == nil {
+	if note.batch == nil && (!note.Paused || r.Header.Get("X-Rollsend-Batch") != "") {
 		http.Error(w, "Invalid batch totals", 400)
 		return
 	}
@@ -56,6 +56,11 @@ func (s *receiver) batchNotice(w http.ResponseWriter, r *http.Request) {
 	status := "phoneError"
 	if note.Paused {
 		status = "paused"
+		for _, active := range s.active {
+			if active.key == key {
+				active.stop()
+			}
+		}
 	}
 	s.progress.update(key, note.media, reply{Status: status})
 	w.WriteHeader(http.StatusNoContent)

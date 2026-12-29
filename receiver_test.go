@@ -13,6 +13,8 @@ import (
 	"testing"
 )
 
+const testBlock = 4 << 20
+
 func desktopProgress(t *testing.T, desk http.Handler) []transfer {
 	t.Helper()
 	w := httptest.NewRecorder()
@@ -82,7 +84,7 @@ func TestPrivateProgress(t *testing.T) {
 			t.Fatalf("progress exposed at %s: %d", tc.path, w.Code)
 		}
 	}
-	const size = chunk + 1
+	const size = testBlock + 318
 	const name = "test.mov"
 	hash := fmt.Sprintf("%x", sha256.Sum256(make([]byte, size)))
 	notice, _ := json.Marshal(media{Name: name, Size: size})
@@ -115,21 +117,89 @@ func TestPrivateProgress(t *testing.T) {
 	expect("preparing", 0)
 	post("check", s.token, s.version, meta, 200)
 	expect("upload", 0)
-	path := fmt.Sprintf("chunk?hash=%s&size=%d&offset=", hash, size)
+	path := fmt.Sprintf("upload?hash=%s&name=%s&size=%d&offset=", hash, name, size)
 	post(path+"0", s.token, s.version, []byte("short"), 422)
 	expect("upload", 0)
-	post(path+"0", s.token, s.version, make([]byte, chunk), 200)
-	post("prepare", s.token, s.version, notice, 204) // A late notification cannot rewind the meter.
-	expect("upload", chunk)
+	// A broken connection after an arbitrary prefix must never publish a file.
+	const partial = testBlock + 317
+	req := httptest.NewRequest("POST", "/api/"+path+"0", bytes.NewReader(make([]byte, partial)))
+	req.ContentLength = size
+	req.Header.Set("Authorization", "Bearer "+s.token)
+	req.Header.Set("X-Rollsend-Destination", s.version)
+	req.Header.Set("X-Rollsend-Transfer", "video")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != 422 {
+		t.Fatal(w.Code, w.Body)
+	}
+	post("prepare", s.token, s.version, notice, 204)
+	expect("upload", partial)
+	post(path+"0", s.token, s.version, make([]byte, size), 409)
 	post("check", s.token, s.version, meta, 200)
-	expect("upload", chunk)
-	post(fmt.Sprintf("%s%d&name=%s", path, chunk, name), s.token, s.version, []byte{1}, 200)
+	expect("upload", partial)
+	post(fmt.Sprintf("%s%d", path, partial), s.token, s.version, []byte{1}, 200)
 	expect("corrupt", 0)
 	if err := s.setFolder(t.TempDir(), ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(desktopProgress(t, desk)) != 0 {
 		t.Fatal("history followed the user into another folder")
+	}
+}
+
+func TestChangeFolderDuringStream(t *testing.T) {
+	old, next := t.TempDir(), t.TempDir()
+	s := receiver{token: token()}
+	if err := s.setFolder(old, ""); err != nil {
+		t.Fatal(err)
+	}
+	h := s.handler()
+	data := bytes.Repeat([]byte{42}, 2<<20)
+	hash := fmt.Sprintf("%x", sha256.Sum256(data))
+	endpoint := fmt.Sprintf("/api/upload?name=moving.mov&hash=%s&size=%d&offset=0", hash, len(data))
+	request := func(body io.Reader) *http.Request {
+		r := httptest.NewRequest("POST", endpoint, body)
+		r.ContentLength = int64(len(data))
+		r.Header.Set("Authorization", "Bearer "+s.token)
+		r.Header.Set("X-Rollsend-Destination", s.version)
+		return r
+	}
+	body, writer := io.Pipe()
+	defer writer.Close()
+	r := request(body)
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer body.Close()
+		h.ServeHTTP(w, r)
+	}()
+	// Leave the receiver blocked in a network read after writing 1 MiB.
+	if _, err := writer.Write(data[:(1<<20)+1]); err != nil {
+		t.Fatal(err)
+	}
+	conflict := httptest.NewRecorder()
+	h.ServeHTTP(conflict, request(bytes.NewReader(data)))
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("second writer got %d", conflict.Code)
+	}
+	if err := s.setFolder(next, ""); err != nil {
+		t.Fatal(err)
+	}
+	writer.Close()
+	<-done
+	if w.Code != http.StatusPreconditionFailed {
+		t.Fatalf("interrupted upload: %d %s", w.Code, w.Body)
+	}
+	if files, _ := s.progress.snapshot(); len(files) != 0 {
+		t.Fatalf("old transfer appears in new folder: %+v", files)
+	}
+	part := filepath.Join(stateDir, fmt.Sprintf("%s-%d.part", hash, len(data)))
+	if saved, err := os.ReadFile(filepath.Join(old, part)); err != nil || !bytes.Equal(saved, data[:1<<20]) {
+		t.Fatalf("wrong partial data in original folder: %d bytes, %v", len(saved), err)
+	}
+	if _, err := os.Stat(filepath.Join(next, part)); !os.IsNotExist(err) {
+		t.Fatal("partial file followed the user to the new destination")
 	}
 }
 
@@ -152,7 +222,7 @@ func TestValidation(t *testing.T) {
 	}
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte("abc")))
 	meta := func(name string) string { return fmt.Sprintf(`{"Name":%q,"Size":3,"Hash":"%s"}`, name, hash) }
-	path := "chunk?hash=" + hash + "&size=3&offset=0"
+	path := "upload?hash=" + hash + "&size=3&offset=0&name=a.jpg"
 	post("pair", "wrong", "", 401, "")
 	post("check", "wrong", meta("a.jpg"), 401, "")
 	post(path, "wrong", "abc", 401, "")
@@ -160,15 +230,14 @@ func TestValidation(t *testing.T) {
 		post("check", s.token, meta(name), 400, "")
 	}
 	post(path, s.token, "ab", 422, "Incomplete")
-	post(path+"&name=..%2Fa.mov", s.token, "abc", 400, "Unsupported")
-	post(path, s.token, "xyz", 200, "upload")
-	post(path, s.token, "abc", 409, "")
-	post("check", s.token, meta("a.jpg"), 200, "corrupt")
+	post("upload?hash="+hash+"&size=3&offset=0&name=..%2Fa.mov", s.token, "abc", 400, "Unsupported")
+	post(path, s.token, "abcd", 422, "")
+	post(path, s.token, "xyz", 200, "corrupt")
 	if _, err := os.Stat(filepath.Join(dir, undated, "a.jpg")); !os.IsNotExist(err) {
 		t.Fatal("unverified file published")
 	}
-	post(path, s.token, "abc", 200, "upload")
-	post("check", s.token, meta("a.jpg"), 200, "saved")
+	post("check", s.token, meta("a.jpg"), 200, "upload")
+	post(path, s.token, "abc", 200, "saved")
 	post("check", s.token, meta("b.jpg"), 200, "duplicate")
 	if err := os.WriteFile(filepath.Join(dir, undated, "a.jpg"), []byte("123"), 0600); err != nil {
 		t.Fatal(err)
@@ -189,11 +258,11 @@ func TestLargeVideoTransfer(t *testing.T) {
 	}
 	h := s.handler()
 	const size = 500*1024*1024 + 317
-	block := make([]byte, chunk)
+	block := make([]byte, testBlock)
 	sum := sha256.New()
-	for pos := 0; pos < size; pos += chunk {
-		block[0] = byte(pos / chunk)
-		sum.Write(block[:min(chunk, size-pos)])
+	for pos := 0; pos < size; pos += testBlock {
+		block[0] = byte(pos / testBlock)
+		sum.Write(block[:min(testBlock, size-pos)])
 	}
 	hash := fmt.Sprintf("%x", sum.Sum(nil))
 	const name = "VID_20230825_081000.mp4"
@@ -208,33 +277,43 @@ func TestLargeVideoTransfer(t *testing.T) {
 	start.Header.Set("X-Rollsend-Destination", s.version)
 	start.Header.Set("X-Rollsend-Batch", string(summary))
 	h.ServeHTTP(httptest.NewRecorder(), start)
-	for pos := 0; pos < size; pos += chunk {
-		block[0] = byte(pos / chunk)
-		n := min(chunk, size-pos)
-		endpoint := fmt.Sprintf("/api/chunk?hash=%s&size=%d&offset=%d", hash, size, pos)
-		if pos+n == size {
-			endpoint += "&name=" + name
-		}
-		req := httptest.NewRequest("POST", endpoint, bytes.NewReader(block[:n]))
-		req.Header.Set("Authorization", "Bearer "+s.token)
-		req.Header.Set("X-Rollsend-Destination", s.version)
-		req.Header.Set("X-Rollsend-Batch", string(summary))
-		w := httptest.NewRecorder()
+	// One HTTP body, provided gradually to check both live progress and finalization.
+	body, writer := io.Pipe()
+	defer writer.Close()
+	endpoint := fmt.Sprintf("/api/upload?hash=%s&size=%d&offset=0&name=%s", hash, size, name)
+	req := httptest.NewRequest("POST", endpoint, body)
+	req.ContentLength = size
+	req.Header.Set("Authorization", "Bearer "+s.token)
+	req.Header.Set("X-Rollsend-Destination", s.version)
+	req.Header.Set("X-Rollsend-Batch", string(summary))
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer body.Close()
 		h.ServeHTTP(w, req)
-		var result reply
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Offset != int64(pos+n) {
-			t.Fatalf("offset %d: %d %s", pos, w.Code, w.Body)
+	}()
+	for pos := 0; pos < size; pos += testBlock {
+		block[0] = byte(pos / testBlock)
+		if _, err := writer.Write(block[:min(testBlock, size-pos)]); err != nil {
+			t.Fatal(err)
 		}
-		if pos+n == size && (result.Status != "saved" || result.Name != relative) {
-			t.Fatal(result)
+		if pos > 0 && pos+testBlock < size {
+			files := desktopProgress(t, desk)
+			if len(files) != 1 || files[0].Received < int64(pos) || files[0].Received > int64(pos+testBlock) || files[0].Status != "upload" || files[0].Name != name || files[0].Batch == nil || *files[0].Batch != batch {
+				t.Fatalf("progress after %d bytes: %+v", pos+testBlock, files)
+			}
 		}
-		files := desktopProgress(t, desk)
-		if len(files) != 1 || files[0].Name != name || files[0].Received != int64(pos+n) || files[0].Size != size || files[0].Status != result.Status || files[0].Path != result.Name {
-			t.Fatalf("PC progress after %d bytes: %+v", pos+n, files)
-		}
-		if files[0].Batch == nil || *files[0].Batch != batch {
-			t.Fatalf("batch changed during upload: %+v", files[0].Batch)
-		}
+	}
+	writer.Close()
+	<-done
+	var result reply
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Status != "saved" || result.Offset != size || result.Name != relative {
+		t.Fatalf("upload: %d %s", w.Code, w.Body)
+	}
+	files := desktopProgress(t, desk)
+	if len(files) != 1 || files[0].Status != "saved" || files[0].Path != relative || files[0].Received != size || files[0].Batch == nil || *files[0].Batch != batch {
+		t.Fatalf("final progress: %+v", files)
 	}
 	file, err := os.Open(filepath.Join(dir, filepath.FromSlash(relative)))
 	if err != nil {

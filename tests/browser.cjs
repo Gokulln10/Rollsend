@@ -6,10 +6,11 @@ const {once}=require('node:events');
 const fs=require('node:fs');
 const assert=require('node:assert/strict');
 const path=require('node:path');
+const relay=require('./relay.cjs');
 const home=path.resolve(fs.mkdtempSync('.build/check-'));
 const folder=path.join(home,'Photos & video');
 fs.mkdirSync(folder);
-let server, browser;
+let server, browser, link;
 async function connect(page,desk){
  server=spawn('.build/rollsend',['-local','-port','18769'],{env:{...process.env, HOME:home,XDG_CONFIG_HOME:home,APPDATA:home},stdio:['ignore','pipe','inherit']});
  const [data]=await once(server.stdout,'data');
@@ -18,10 +19,13 @@ async function connect(page,desk){
  const png=PNG.sync.read(await (await page.request.get(new URL(image,desk.url()).href)).body());
  const qr=decode(new Uint8ClampedArray(png.data),png.width,png.height);
  assert.equal(qr.data,await desk.locator('small').textContent());
- await page.goto(qr.data);
+ link=await relay(qr.data);
+ await page.goto(link.url);
  await page.getByText('● Paired').waitFor({timeout:5000});
 }
 async function stop(){
+ link?.close();
+ link=null;
  if(server && server.exitCode===null && !server.signalCode){server.kill();await once(server,'exit')}
 }
 async function main(){
@@ -51,7 +55,7 @@ async function main(){
  assert.equal(await desk.locator('img').isVisible(),false);
  assert.equal(await desk.locator('#active span').textContent(),old);
  const video={name:'clip.mov',mimeType:'video/quicktime',buffer:Buffer.alloc(5*1024*1024,42)};
- // Place the movie header after a multi-chunk media box.
+ // Place the movie header after a large media box.
  const header = video.buffer.length-24;
  video.buffer.writeUInt32BE(header,0);
  video.buffer.write('mdat',4);
@@ -68,7 +72,7 @@ async function main(){
  await page.locator('#files').setInputFiles(files);
  await page.locator('#start').click();
  };
- await page.route('**/api/chunk?*',async route=>{
+ await page.route('**/api/upload?*',async route=>{
   await changeFolder(folder);
   await route.continue();
  },{times:1});
@@ -88,12 +92,7 @@ async function main(){
    assert.ok(fs.readFileSync(path.join(folder,'2026','02 - February','IMG_0001.HEIC')).equals(original));
    console.log('PASS iPhone HEIC fixture and original bytes');
  }
- let offsets=[];
- await page.route('**/api/chunk?*',async route=>{
- offsets.push(new URL(route.request().url()).searchParams.get('offset'));
- if(offsets.length===2) await route.abort();
- else await route.continue();
- });
+ link.plan=()=>({at:4194304,drop:true});
  await choose([video]);
  await page.waitForFunction(()=>document.querySelector('#detail').textContent.includes('Reconnecting'));
  await page.reload();
@@ -114,7 +113,7 @@ async function main(){
  assert.equal(await desk.locator('#folder').inputValue(),folder);
  await choose([video,{...video,name:'renamed.mov'},{...video,buffer:other}]);
  await page.getByText('Transfer complete').waitFor();
- assert.deepEqual(offsets,['0','4194304','4194304','0','4194304']);
+ assert.deepEqual(link.uploads.map(u=>[u.offset,u.bytes]),[[4194304,1048576],[0,5242880]]);
  assert.equal(await page.locator('#counts').textContent(),'2 saved · 1 skipped · 0 failed');
  assert.ok(fs.readFileSync(path.join(month,'clip.mov')).equals(video.buffer));
  assert.ok(fs.readFileSync(path.join(month,'clip (1).mov')).equals(other));
@@ -129,41 +128,50 @@ async function main(){
  assert.equal(await desk.locator('#batchCounts').textContent(),'3 of 3 files confirmed · 2 saved · 1 skipped');
  console.log('PASS PC progress, interruption warning, receiver offline, duplicate and final paths');
 
- // Lose the PC response to the final chunk. The file must already be visible
- // on disk without waiting for another check from the browser.
- await page.unroute('**/api/chunk?*');
+ // Interrupt a stream between disk writes. The next request sends just the tail.
+ const cut=2*1024*1024+137;
+ const dropped={...video,name:'dropped.mov',buffer:Buffer.from(video.buffer)};
+ dropped.buffer[29]++;
+ link.uploads.length=0;
+ link.plan=()=>link.uploads.length===0 ? {at:cut,drop:true} : null;
+ await choose([dropped]);
+ await page.getByText('Transfer complete').waitFor();
+ assert.deepEqual(link.uploads.map(u=>[u.offset,u.bytes]),[[0,dropped.buffer.length],[cut,dropped.buffer.length-cut]]);
+ assert.ok(fs.readFileSync(path.join(month,dropped.name)).equals(dropped.buffer));
+ console.log('PASS automatic recovery at an unaligned byte offset');
+
+ // A lost receipt must be recovered without a second upload.
  const lost={...video,name:'lost reply.mov',buffer:Buffer.from(video.buffer)};
  lost.buffer[30]++;
- let sends=0;
- let savedBeforeRetry=false;
- await page.route('**/api/chunk?*',async route=>{
-   sends++;
-   if (!new URL(route.request().url()).searchParams.has('name')) return route.continue();
-   await route.fetch();
-   savedBeforeRetry=fs.existsSync(path.join(month,lost.name));
-   await route.abort();
- });
+ link.uploads.length=0;
+ link.plan=()=>({loseReply:true});
  await choose([lost]);
+ await page.waitForFunction(()=>document.querySelector('#detail').textContent.includes('Reconnecting'));
+ assert.ok(fs.existsSync(path.join(month,lost.name)));
  await page.getByText('Transfer complete').waitFor();
- assert.equal(savedBeforeRetry,true);
- assert.equal(sends,2);
+ assert.equal(link.uploads.length,1);
  assert.ok(fs.readFileSync(path.join(month,lost.name)).equals(lost.buffer));
  assert.match(await page.locator('#last').textContent(),/lost reply.mov/);
 
- // A bad checksum must be visible and must not loop through the video again.
- await page.unroute('**/api/chunk?*');
+ // Verification failure discards all bytes, even after a partial resume.
+ const repaired={...video,name:'repaired.mov',buffer:Buffer.from(video.buffer)};
+ repaired.buffer[32]++;
+ link.uploads.length=0;
+ link.plan=()=>link.uploads.length===0 ? {at:cut,drop:true,corrupt:true} : null;
+ await choose([repaired]);
+ await page.getByText('Transfer complete').waitFor();
+ assert.deepEqual(link.uploads.map(u=>[u.offset,u.bytes]),[[0,5242880],[cut,5242880-cut],[0,5242880]]);
+ assert.equal(await page.locator('#counts').textContent(),'1 saved · 0 skipped · 0 failed');
+ assert.ok(fs.readFileSync(path.join(month,repaired.name)).equals(repaired.buffer));
+
+ // Persistent corruption must stop after the one automatic full retry.
  const broken={...video,name:'retry.mov',buffer:Buffer.from(video.buffer)};
  broken.buffer[31]++;
- sends=0;
- await page.route('**/api/chunk?*',async route=>{
-   sends++;
-   const body=route.request().postDataBuffer();
-   if (sends===2) body[5]++;
-   await route.continue({postData:body});
- });
+ link.uploads.length=0;
+ link.plan=()=>({corrupt:true});
  await choose([lost,broken]);
  await page.getByText('Some files need attention').waitFor();
- assert.equal(sends,2);
+ assert.deepEqual(link.uploads.map(u=>[u.offset,u.bytes]),[[0,5242880],[0,5242880]]);
  assert.equal(fs.existsSync(path.join(month,broken.name)),false);
  assert.equal(await page.locator('#errors li').isVisible(),true);
  await stage('Verification failed');
@@ -171,16 +179,17 @@ async function main(){
  assert.equal(await desk.locator('#batchPercent').textContent(),'50%');
  assert.equal(await desk.locator('#batchCounts').textContent(),'1 of 2 files confirmed · 0 saved · 1 skipped · 1 failed');
  assert.equal(await desk.locator('#batchEta').textContent(),'Needs attention');
+ link.plan=()=>null;
  await page.locator('#start').click();
  await page.getByText('Transfer complete').waitFor();
  await desk.getByText('Batch complete',{exact:true}).waitFor({timeout:5000});
  assert.equal(await desk.locator('#batchCounts').textContent(),'2 of 2 files confirmed · 1 saved · 1 skipped');
  assert.ok(fs.readFileSync(path.join(month,broken.name)).equals(broken.buffer));
- console.log('PASS lost confirmation, checksum failure, explicit retry and saved paths');
+ console.log('PASS lost confirmation, automatic full checksum retry, retry limit and manual retry');
 
  // Eight small files, a verified duplicate and two videos. Hold the first
- // video response with exactly 10 of 40 MiB accounted for across 11 files.
- await page.unroute('**/api/chunk?*');
+ // video stream with exactly 10 of 40 MiB accounted for across 11 files.
+ link.uploads.length=0;
  const photos=Array.from({length:8},(_,i)=>({
    name:'photo'+i+'.jpg',mimeType:'image/jpeg',buffer:Buffer.alloc(128*1024,i+1)
  }));
@@ -188,11 +197,7 @@ async function main(){
  const tail={...video,name:'last.mov',buffer:Buffer.alloc(14*1024*1024,27)};
  let release;
  const gate=new Promise(resolve=>{release=resolve;});
- await page.route(/\/api\/chunk\?.*size=20971520&offset=0$/,async route=>{
-   const response=await route.fetch();
-   await gate;
-   await route.fulfill({response});
- },{times:1});
+ link.plan=p=>p.get('name')===movie.name && p.get('offset')==='0' ? {at:4194304,wait:gate} : null;
  await choose([...photos,lost,movie,tail]);
  const waitForQuarter=()=>desk.locator('#batchPercent').filter({hasText:'25%'}).waitFor({timeout:8000});
  await waitForQuarter();
@@ -205,9 +210,9 @@ async function main(){
  await page.getByText('Ready next · last.mov',{exact:true}).waitFor();
  assert.equal(await desk.locator('#filename').textContent(),movie.name);
  await page.locator('#start').click();
- release();
  await page.getByText('Paused',{exact:true}).waitFor();
  await desk.getByText('Batch paused',{exact:true}).waitFor({timeout:5000});
+ release();
  assert.equal(await desk.locator('#batchPercent').textContent(),'25%');
  await page.locator('#start').click();
  await page.getByText('Transfer complete').waitFor();
@@ -215,6 +220,7 @@ async function main(){
  assert.equal(await desk.locator('#batchCounts').textContent(),'11 of 11 files confirmed · 10 saved · 1 skipped');
  assert.equal(await desk.locator('#batchPercent').textContent(),'100%');
  assert.equal(await desk.locator('#batchBytes').textContent(),'41.9 MB of 41.9 MB');
+ assert.deepEqual(link.uploads.filter(u=>u.name===movie.name).map(u=>u.offset),[0,4194304]);
  console.log('PASS byte-weighted batch progress, ETA, refresh, pause, resume, skip, failure and retry');
 
  // Pause while a pending worker read has become the current file. On

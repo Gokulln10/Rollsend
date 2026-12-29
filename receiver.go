@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const chunk = 4 << 20
+const largeFile = 64 << 20
 const stateDir = ".rollsend"
 
 var digest = regexp.MustCompile("^[a-f0-9]{64}$")
@@ -26,6 +26,7 @@ type receiver struct {
 	folder, token, version string
 	mu                     sync.Mutex
 	progress               transferLog
+	active                 map[string]*uploadStream
 }
 type media struct {
 	Name, Hash, TimeZone string
@@ -84,9 +85,8 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var m media
-	var data []byte
 	var offset int64
-	var finalize bool
+	uploading := r.URL.Path == "/api/upload"
 	preparing := r.URL.Path == "/api/prepare"
 	if preparing || r.URL.Path == "/api/check" {
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&m) != nil {
@@ -107,18 +107,9 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 			fail(400, "Invalid offset")
 			return
 		}
-		// The last chunk carries the same metadata as /check. Once its bytes
-		// arrive we can publish it even if the phone goes to sleep immediately.
-		finalize = q.Has("name")
-		if finalize {
-			if m.Size-offset > chunk {
-				fail(400, "Unexpected final chunk")
-				return
-			}
-			m.Name, m.TimeZone = q.Get("name"), q.Get("zone")
-		}
+		m.Name, m.TimeZone = q.Get("name"), q.Get("zone")
 	}
-	if (preparing || r.URL.Path == "/api/check" || finalize) && (len(m.Name) > 180 || !safe(m.Name)) {
+	if len(m.Name) > 180 || !safe(m.Name) {
 		fail(400, "Unsupported file type or filename. Try a shorter, Windows-compatible name.")
 		return
 	}
@@ -137,13 +128,9 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 		key = m.Hash
 	}
 	m.batch = readBatch(r, m.Size)
-	if r.URL.Path == "/api/chunk" {
-		var err error
-		data, err = io.ReadAll(http.MaxBytesReader(w, r.Body, chunk))
-		if err != nil || int64(len(data)) != min(chunk, m.Size-offset) {
-			fail(422, "Incomplete upload chunk. Retry this piece.")
-			return
-		}
+	if uploading && r.ContentLength != m.Size-offset {
+		fail(422, "Incomplete upload. Send exactly the remaining bytes.")
+		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -156,7 +143,16 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if data == nil {
+	part := filepath.Join(stateDir, fmt.Sprintf("%s-%d.part", m.Hash, m.Size))
+	if active := s.active[part]; active != nil {
+		// A reconnect can arrive before TCP detects that the old request died.
+		if !uploading && key == active.key {
+			active.stop()
+		}
+		fail(409, "Upload still closing. Check the resume position again.")
+		return
+	}
+	if !uploading {
 		s.progress.update(key, m, reply{Status: "checking"})
 	}
 	root, err := os.OpenRoot(s.folder)
@@ -167,41 +163,27 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
-	part := filepath.Join(stateDir, fmt.Sprintf("%s-%d.part", m.Hash, m.Size))
-	var out reply
-	if data != nil {
-		f, e := root.OpenFile(part, os.O_WRONLY|os.O_CREATE, 0600)
-		if e != nil {
-			err = e
-		} else {
-			info, e := f.Stat()
-			if e == nil && info.Size() != offset {
-				f.Close()
-				fail(409, "Resume position changed")
-				return
-			}
-			if e == nil {
-				_, e = f.WriteAt(data, offset)
-			}
-			if e == nil {
-				e = f.Sync()
-			}
-			err = f.Close()
-			if e != nil {
-				err = e
-			}
-			out = reply{offset + int64(len(data)), "upload", ""}
-			if err == nil && m.Size >= 16*chunk && out.Offset < m.Size && (offset == 0 || out.Offset*4/m.Size > offset*4/m.Size) {
-				fmt.Printf("Receiving %s: %d of %d bytes on disk\n", m.Hash[:12], out.Offset, m.Size)
-			}
+	if uploading {
+		status, err := s.receive(w, r, root, part, m, key, offset)
+		// The folder may have changed while the request waited for data.
+		// Keep even a late disk error out of the new destination's history.
+		if r.Header.Get("X-Rollsend-Destination") != s.version {
+			fail(412, "The PC save folder changed. Resume to use the new folder.")
+			return
 		}
-	}
-	if err == nil && (data == nil || finalize) {
-		if finalize {
-			s.progress.update(key, m, reply{Status: "verifying", Offset: out.Offset})
+		if err != nil {
+			if status == http.StatusInsufficientStorage {
+				s.progress.update(key, m, reply{Status: "failed"})
+				fmt.Printf("Transfer failed in %s: %v\n", s.folder, err)
+				fail(status, "Check free space and folder permissions on the PC.")
+			} else {
+				fail(status, err.Error())
+			}
+			return
 		}
-		out, err = check(root, m, part)
+		s.progress.update(key, m, reply{Status: "verifying", Offset: m.Size})
 	}
+	out, err := check(root, m, part)
 	if err != nil {
 		s.progress.update(key, m, reply{Status: "failed"})
 		fmt.Printf("Transfer failed in %s: %v\n", s.folder, err)
@@ -247,7 +229,7 @@ func check(root *os.Root, m media, part string) (reply, error) {
 	}
 	info, err := root.Stat(part)
 	if os.IsNotExist(err) {
-		if m.Size >= 16*chunk {
+		if m.Size >= largeFile {
 			fmt.Printf("Ready for %s (%s), %d bytes\n", m.Name, m.Hash[:12], m.Size)
 		}
 		return reply{0, "upload", ""}, nil
@@ -258,7 +240,7 @@ func check(root *os.Root, m media, part string) (reply, error) {
 	if info.Size() < m.Size {
 		return reply{info.Size(), "upload", ""}, nil
 	}
-	if m.Size >= 16*chunk {
+	if m.Size >= largeFile {
 		fmt.Printf("Verifying %s (%s) before saving...\n", m.Name, m.Hash[:12])
 	}
 	ok, err := matches(root, part, m)

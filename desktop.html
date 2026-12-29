@@ -207,7 +207,7 @@ function duration(seconds) {
 function description(file) {
   const seconds = file.IdleSeconds;
   switch (file.Status) {
-    case 'paused': return 'Tap Resume on your phone to continue the batch.';
+    case 'paused': return 'Tap Resume on your phone to continue transferring.';
     case 'phoneError': return 'Check the error on your phone and retry this file.';
     case 'preparing':
       if (seconds >= 60) return 'No file data received yet. Check whether the phone is still preparing this file.';
@@ -215,12 +215,12 @@ function description(file) {
     case 'checking': return 'Checking this folder for a saved copy or an incomplete transfer.';
     case 'upload':
       if (seconds >= waitSeconds) return 'No new data for '+seconds+' seconds. Check the phone and Wi-Fi, then resume if paused.';
-      if (!file.Received) return 'Waiting for the first piece from your phone.';
+      if (!file.Received) return 'Waiting for file data from your phone.';
       return seconds < 2 ? 'Last write just now.' : 'Last write '+seconds+' seconds ago.';
     case 'verifying': return 'All bytes received. Checking the file before saving it.';
     case 'saved': return 'Saved in '+file.Path;
     case 'duplicate': return 'Existing copy in '+file.Path;
-    case 'corrupt': return 'The file did not match the original. Retry it on your phone.';
+    case 'corrupt': return 'The file did not match the original. Check your phone for the retry status.';
     case 'failed': return 'Check free space and folder permissions, then resume on your phone.';
     case 'unavailable': return 'Check that the selected drive is connected, then resume on your phone.';
   }

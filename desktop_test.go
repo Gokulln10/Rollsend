@@ -56,7 +56,7 @@ func TestSelectFolder(t *testing.T) {
 	if err != nil || string(b) != second {
 		t.Fatal("folder preference missing")
 	}
-	req := httptest.NewRequest("POST", "/api/chunk?hash="+strings.Repeat("a", 64)+"&size=1&offset=0", strings.NewReader("x"))
+	req := httptest.NewRequest("POST", "/api/upload?name=photo.jpg&hash="+strings.Repeat("a", 64)+"&size=1&offset=0", strings.NewReader("x"))
 	req.Header.Set("Authorization", "Bearer "+s.token)
 	req.Header.Set("X-Rollsend-Destination", previous)
 	w := httptest.NewRecorder()
@@ -138,25 +138,16 @@ func TestPickerThenMultipleVideos(t *testing.T) {
 		return result
 	}
 	for i, name := range []string{"clip.mov", "second.mp4"} {
-		data := bytes.Repeat([]byte{byte(i + 1)}, chunk+31)
+		data := bytes.Repeat([]byte{byte(i + 1)}, testBlock+31)
 		hash := fmt.Sprintf("%x", sha256.Sum256(data))
 		meta, _ := json.Marshal(media{Name: name, Hash: hash, Size: int64(len(data))})
 		if result := post("check", meta); result.Status != "upload" {
 			t.Fatal(result)
 		}
-		for offset := 0; offset < len(data); offset += chunk {
-			end := min(offset+chunk, len(data))
-			endpoint := fmt.Sprintf("chunk?hash=%s&size=%d&offset=%d", hash, len(data), offset)
-			if end == len(data) {
-				endpoint += "&name=" + url.QueryEscape(name) + "&zone=UTC"
-			}
-			result := post(endpoint, data[offset:end])
-			if end == len(data) && (result.Status != "saved" || result.Name != "Unknown Date/"+name) {
-				t.Fatalf("final chunk did not publish the video: %#v", result)
-			}
-			if result.Offset != int64(end) {
-				t.Fatal(result)
-			}
+		endpoint := fmt.Sprintf("upload?hash=%s&size=%d&offset=0&name=%s&zone=UTC", hash, len(data), url.QueryEscape(name))
+		result := post(endpoint, data)
+		if result.Status != "saved" || result.Name != "Unknown Date/"+name || result.Offset != int64(len(data)) {
+			t.Fatalf("stream did not publish the video: %#v", result)
 		}
 		// No separate finalization request is needed, even if the phone disconnects.
 		contents, e := os.ReadFile(filepath.Join(chosen, undated, name))
