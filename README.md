@@ -21,7 +21,7 @@ Run `.\Update-and-Run.bat --download-only` to update without launching. Updates 
 3. Click **Choose folder…** on the PC and confirm the folder in Windows. Rollsend immediately activates and remembers that folder. If you type or paste a path instead, click **Save**. Check the path under **Saving photos and videos to** before scanning. The initial folder is `%USERPROFILE%\Pictures\Rollsend`. If your saved drive is disconnected, select an available folder to restore the QR code.
 4. Connect the phone to the same home network. The PC can use Ethernet. Scan the QR code with your phone camera. If several codes appear, pick the one matching your PC's Wi-Fi or Ethernet IPv4 address. You can check this with ipconfig.
 5. Tap **Select photos & videos**, choose a small test batch, then tap **Start transfer**. Keep the browser in front, the phone unlocked and the PC awake. Check that a photo and a video open on the PC before sending a large batch.
-6. Open the selected folder in File Explorer to see your files. The console lists full paths for saved files and duplicates. Close the console or press Ctrl+C to stop accepting uploads and invalidate the QR link.
+6. Open the selected folder in File Explorer to see your files. The phone shows the confirmed path within that folder. For a batch, expand **File locations on PC**. The console lists full paths for saved files and duplicates. Close the console or press Ctrl+C to stop accepting uploads and invalidate the QR link.
 
 ## Automatic year and month folders
 
@@ -37,7 +37,9 @@ New photos and videos go into subfolders of the location you choose. For example
 - Change folders between batches when possible. A change pauses the phone at its next upload request. Tap **Resume** to send remaining files to the new location. Existing files and partial uploads stay in the old folder. Select it again to resume those partial files. Duplicate detection applies within each destination.
 
 - Work in batches that your phone's media picker handles comfortably. This is a manual transfer tool. It cannot enumerate your entire library, run dependable background backups or confirm every library item was selected.
-- The browser reads each file once to calculate SHA-256, then sends any missing bytes in 4 MiB pieces. Large videos may take time to check. Files are processed one at a time. Pause takes effect between operations.
+- The first half of each file’s progress bar covers preparation on the phone, which reads the file to calculate its SHA-256 checksum. The second half tracks uploading the missing bytes in 4 MiB pieces. Keep the page open until the PC confirms **Saved on PC** or **Already on PC**. The next file then gets its own progress bar.
+- The PC verifies and saves a file as soon as the last chunk arrives. Before verification, partial data stays in the destination’s `.rollsend` subfolder. If the final reply is lost, reselect the same file to confirm its location. A verification failure requires an explicit retry.
+- If the phone cannot read a video, make sure its original is available locally and reselect it. Files are processed one at a time. Pause takes effect between operations.
 - After a network interruption the phone retries automatically. Tap Resume if needed. After closing the tab or restarting the PC receiver, scan again and reselect the same files. Keep the same destination. The phone rechecks each file and the PC returns the saved byte count.
 - Identical bytes previously saved through Rollsend are skipped, even if the sender changed the name. The PC checks the recorded copy again. If you move or rename files on the PC, they may be sent again. Different files sharing a name get numbered suffixes.
 - Leave the .rollsend subfolder in place. It holds unfinished uploads and the duplicate index. Abandoned partial uploads consume disk space. With Rollsend stopped, deleting a .part file discards that file's resume point.
@@ -68,3 +70,10 @@ The browser integration test uses Node, locally installed Chrome and synthetic f
     go build -o .build/rollsend .
     npm install --prefix .build --ignore-scripts playwright-core jsqr pngjs
     NODE_PATH="$PWD/.build/node_modules" node tests/browser.cjs
+
+
+To test large transfers locally, run `ROLLSEND_LARGE_TEST=1 go test ./...`. The browser test below uses a synthetic 500 MiB QuickTime file on disk. It checks PC confirmation, byte integrity, and progress throughout the transfer.
+
+    NODE_PATH="$PWD/.build/node_modules" TEST_MIB=500 node tests/video.cjs chrome
+    node .build/node_modules/playwright-core/cli.js install webkit
+    NODE_PATH="$PWD/.build/node_modules" TEST_MIB=500 node tests/video.cjs webkit

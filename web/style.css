@@ -15,5 +15,8 @@ button:disabled{opacity:.55;cursor:default}
 button.secondary{color:#fff;background:#29504e;padding:10px}
 progress{width:100%;accent-color:#bcf485;margin:20px 0 4px}
 footer,details{font-size:14px;padding:14px 4px}
-details{color:#9f3022;overflow-wrap:anywhere}
-#notice:empty{display:none}
+#errors{color:#9f3022}
+#last,details{overflow-wrap:anywhere}
+#last{font-weight:600}
+#last:empty,#notice:empty{display:none}
+#locations ul{max-height:14rem;overflow:auto;padding-left:18px}

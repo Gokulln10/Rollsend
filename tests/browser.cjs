@@ -103,6 +103,50 @@ async function main(){
  assert.equal(fs.existsSync(path.join(month,'renamed.mov')),false);
  assert.deepEqual(fs.readdirSync(old),['.rollsend']);
  assert.deepEqual(fs.readdirSync(path.join(old,'.rollsend')),[]);
+ assert.match(await page.locator('#last').textContent(),/2021\/07 - July\/clip \(1\).mov/);
+ assert.equal(await page.locator('#paths li').count(),3);
+
+ // Lose the PC response to the final chunk. The file must already be visible
+ // on disk without waiting for another check from the browser.
+ await page.unroute('**/api/chunk?*');
+ const lost={...video,name:'lost reply.mov',buffer:Buffer.from(video.buffer)};
+ lost.buffer[30]++;
+ let sends=0;
+ let savedBeforeRetry=false;
+ await page.route('**/api/chunk?*',async route=>{
+   sends++;
+   if (!new URL(route.request().url()).searchParams.has('name')) return route.continue();
+   await route.fetch();
+   savedBeforeRetry=fs.existsSync(path.join(month,lost.name));
+   await route.abort();
+ });
+ await choose([lost]);
+ await page.getByText('Transfer complete').waitFor();
+ assert.equal(savedBeforeRetry,true);
+ assert.equal(sends,2);
+ assert.ok(fs.readFileSync(path.join(month,lost.name)).equals(lost.buffer));
+ assert.match(await page.locator('#last').textContent(),/lost reply.mov/);
+
+ // A bad checksum must be visible and must not loop through the video again.
+ await page.unroute('**/api/chunk?*');
+ const broken={...video,name:'retry.mov',buffer:Buffer.from(video.buffer)};
+ broken.buffer[31]++;
+ sends=0;
+ await page.route('**/api/chunk?*',async route=>{
+   sends++;
+   const body=route.request().postDataBuffer();
+   if (sends===2) body[5]++;
+   await route.continue({postData:body});
+ });
+ await choose([broken]);
+ await page.getByText('Some files need attention').waitFor();
+ assert.equal(sends,2);
+ assert.equal(fs.existsSync(path.join(month,broken.name)),false);
+ assert.equal(await page.locator('#errors li').isVisible(),true);
+ await page.locator('#start').click();
+ await page.getByText('Transfer complete').waitFor();
+ assert.ok(fs.readFileSync(path.join(month,broken.name)).equals(broken.buffer));
+ console.log('PASS lost confirmation, checksum failure, explicit retry and saved paths');
  console.log('PASS year/month sorting, folder selection, batch pause, folder persistence, QR, pair, interruption, restart, resume, duplicate, collision and byte comparison');
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(async()=>{await stop();await browser?.close()});

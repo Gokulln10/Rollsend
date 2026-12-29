@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -36,7 +38,8 @@ func TestValidation(t *testing.T) {
 	for _, name := range []string{"../a.jpg", "..\\a.jpg", "a.jpg.exe", "a:stream.jpg", ".a.jpg"} {
 		post("check", s.token, meta(name), 400, "")
 	}
-	post(path, s.token, "ab", 400, "")
+	post(path, s.token, "ab", 422, "Incomplete")
+	post(path+"&name=..%2Fa.mov", s.token, "abc", 400, "Unsupported")
 	post(path, s.token, "xyz", 200, "upload")
 	post(path, s.token, "abc", 409, "")
 	post("check", s.token, meta("a.jpg"), 200, "corrupt")
@@ -50,4 +53,57 @@ func TestValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	post("check", s.token, meta("a.jpg"), 200, "upload")
+}
+
+// Run on the Windows release runner using bounded memory and an actual
+// temporary directory. The filename supplies the date for this synthetic MP4.
+func TestLargeVideoTransfer(t *testing.T) {
+	if os.Getenv("ROLLSEND_LARGE_TEST") != "1" {
+		t.Skip("set ROLLSEND_LARGE_TEST=1 for the 500 MiB transfer test")
+	}
+	dir := t.TempDir()
+	s := receiver{token: token()}
+	if err := s.setFolder(dir, ""); err != nil {
+		t.Fatal(err)
+	}
+	h := s.handler()
+	const size = 500*1024*1024 + 317
+	block := make([]byte, chunk)
+	sum := sha256.New()
+	for pos := 0; pos < size; pos += chunk {
+		block[0] = byte(pos / chunk)
+		sum.Write(block[:min(chunk, size-pos)])
+	}
+	hash := fmt.Sprintf("%x", sum.Sum(nil))
+	const name = "VID_20230825_081000.mp4"
+	const relative = "2023/08 - August/" + name
+	for pos := 0; pos < size; pos += chunk {
+		block[0] = byte(pos / chunk)
+		n := min(chunk, size-pos)
+		endpoint := fmt.Sprintf("/api/chunk?hash=%s&size=%d&offset=%d", hash, size, pos)
+		if pos+n == size {
+			endpoint += "&name=" + name
+		}
+		req := httptest.NewRequest("POST", endpoint, bytes.NewReader(block[:n]))
+		req.Header.Set("Authorization", "Bearer "+s.token)
+		req.Header.Set("X-Rollsend-Destination", s.version)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		var result reply
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Offset != int64(pos+n) {
+			t.Fatalf("offset %d: %d %s", pos, w.Code, w.Body)
+		}
+		if pos+n == size && (result.Status != "saved" || result.Name != relative) {
+			t.Fatal(result)
+		}
+	}
+	file, err := os.Open(filepath.Join(dir, filepath.FromSlash(relative)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	actual := sha256.New()
+	if _, err = io.Copy(actual, file); err != nil || !bytes.Equal(actual.Sum(nil), sum.Sum(nil)) {
+		t.Fatalf("saved video mismatch: %v", err)
+	}
 }

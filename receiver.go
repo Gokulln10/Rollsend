@@ -80,9 +80,10 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 	var m media
 	var data []byte
 	var offset int64
+	var finalize bool
 	if r.URL.Path == "/api/check" {
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&m) != nil || len(m.Name) > 180 || !safe(m.Name) {
-			fail(400, "Unsupported file type or filename. Try a shorter, Windows-compatible name.")
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&m) != nil {
+			fail(400, "Invalid file information")
 			return
 		}
 	} else {
@@ -99,15 +100,32 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 			fail(400, "Invalid offset")
 			return
 		}
-		data, err = io.ReadAll(http.MaxBytesReader(w, r.Body, chunk))
-		if err != nil || int64(len(data)) != min(chunk, m.Size-offset) {
-			fail(400, "Incomplete chunk")
-			return
+		// The last chunk carries the same metadata as /check. Once its bytes
+		// arrive we can publish it even if the phone goes to sleep immediately.
+		finalize = q.Has("name")
+		if finalize {
+			if m.Size-offset > chunk {
+				fail(400, "Unexpected final chunk")
+				return
+			}
+			m.Name, m.TimeZone = q.Get("name"), q.Get("zone")
 		}
+	}
+	if (r.URL.Path == "/api/check" || finalize) && (len(m.Name) > 180 || !safe(m.Name)) {
+		fail(400, "Unsupported file type or filename. Try a shorter, Windows-compatible name.")
+		return
 	}
 	if !digest.MatchString(m.Hash) || m.Size <= 0 || m.Size > 1<<40 {
 		fail(400, "Invalid hash or file size")
 		return
+	}
+	if r.URL.Path == "/api/chunk" {
+		var err error
+		data, err = io.ReadAll(http.MaxBytesReader(w, r.Body, chunk))
+		if err != nil || int64(len(data)) != min(chunk, m.Size-offset) {
+			fail(422, "Incomplete upload chunk. Retry this piece.")
+			return
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -124,9 +142,7 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 	defer root.Close()
 	part := filepath.Join(stateDir, fmt.Sprintf("%s-%d.part", m.Hash, m.Size))
 	var out reply
-	if data == nil {
-		out, err = check(root, m, part)
-	} else {
+	if data != nil {
 		f, e := root.OpenFile(part, os.O_WRONLY|os.O_CREATE, 0600)
 		if e != nil {
 			err = e
@@ -148,7 +164,13 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 				err = e
 			}
 			out = reply{offset + int64(len(data)), "upload", ""}
+			if err == nil && m.Size >= 16*chunk && out.Offset < m.Size && (offset == 0 || out.Offset*4/m.Size > offset*4/m.Size) {
+				fmt.Printf("Receiving %s: %d of %d bytes on disk\n", m.Hash[:12], out.Offset, m.Size)
+			}
 		}
+	}
+	if err == nil && (data == nil || finalize) {
+		out, err = check(root, m, part)
 	}
 	if err != nil {
 		fmt.Printf("Transfer failed in %s: %v\n", s.folder, err)
@@ -193,6 +215,9 @@ func check(root *os.Root, m media, part string) (reply, error) {
 	}
 	info, err := root.Stat(part)
 	if os.IsNotExist(err) {
+		if m.Size >= 16*chunk {
+			fmt.Printf("Ready for %s (%s), %d bytes\n", m.Name, m.Hash[:12], m.Size)
+		}
 		return reply{0, "upload", ""}, nil
 	}
 	if err != nil {
@@ -201,11 +226,15 @@ func check(root *os.Root, m media, part string) (reply, error) {
 	if info.Size() < m.Size {
 		return reply{info.Size(), "upload", ""}, nil
 	}
+	if m.Size >= 16*chunk {
+		fmt.Printf("Verifying %s (%s) before saving...\n", m.Name, m.Hash[:12])
+	}
 	ok, err := matches(root, part, m)
 	if err != nil {
 		return empty, err
 	}
 	if !ok {
+		fmt.Printf("Verification failed for %s (%d bytes). Original file not saved.\n", m.Name, m.Size)
 		return reply{0, "corrupt", ""}, root.Remove(part)
 	}
 	f, err := root.Open(part)

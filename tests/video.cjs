@@ -1,0 +1,97 @@
+// Use a real file on disk, since in-memory picker mocks miss file-backed Blob issues.
+const { chromium, webkit } = require('playwright-core');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const engine = process.argv[2] || 'webkit';
+const root = path.resolve(fs.mkdtempSync('.build/large-'));
+const folder = path.join(root, 'Custom backup');
+const file = path.join(root, 'IMG_4200.MOV');
+const size = Number(process.env.TEST_MIB || 520)*1024*1024+317;
+const expected = path.join(folder, '2024','08 - August','IMG_4200.MOV');
+
+function video() {
+  // A synthetic QuickTime container with distinct bytes in each 1 MiB block.
+  const fd = fs.openSync(file,'wx');
+  const block = Buffer.alloc(1024*1024);
+  const first = Buffer.alloc(28);
+  first.writeUInt32BE(20);
+  first.write('ftypqt  ',4);
+  first.write('qt  ',16);
+  first.writeUInt32BE(size-20-24,20);
+  first.write('mdat',24);
+  fs.writeSync(fd,first);
+  for (let pos=first.length;pos<size-24;pos+=block.length) {
+    block.fill(crypto.createHash('sha256').update(String(pos)).digest());
+    fs.writeSync(fd,block,0,Math.min(size-24-pos,block.length));
+  }
+  const last = Buffer.alloc(24);
+  last.writeUInt32BE(24);
+  last.write('moov',4);
+  last.writeUInt32BE(16,8);
+  last.write('mvhd',12);
+  last.writeUInt32BE(Date.UTC(2024,7,14)/1000+2082844800,20);
+  fs.writeSync(fd,last);
+  fs.closeSync(fd);
+}
+
+async function digest(filename) {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(filename)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+async function run(){
+  video();
+  let browser;
+  const port=engine==='webkit'?'18773':'18774';
+  const server=spawn('.build/rollsend',['-local','-port',port,'-folder',folder],
+    {env:{...process.env,HOME:root,XDG_CONFIG_HOME:root,APPDATA:root},stdio:['ignore','pipe','inherit']});
+  try {
+    const [first]=await once(server.stdout,'data');
+    server.stdout.on('data',s=>console.log(s.toString().trim()));
+    browser=engine==='webkit'?await webkit.launch():await chromium.launch({channel:'chrome'});
+    const desk=await browser.newPage();
+    await desk.goto(first.toString().match(/http:\S+/)[0]);
+    const page=await browser.newPage({isMobile:true,hasTouch:true,viewport:{width:390,height:844}});
+    page.on('pageerror',e=>console.error(e));
+    page.on('console',msg=>console.log(msg.text()));
+    let chunks=0;
+    page.on('request',req=>{if(req.url().includes('/api/chunk?'))chunks++;});
+    await page.goto(await desk.locator('small').textContent());
+    await page.getByText('● Paired').waitFor();
+    await page.locator('#files').setInputFiles(file);
+    await page.evaluate(()=>{
+      const bar=document.querySelector('#bar'),detail=document.querySelector('#detail');
+      window.earlyComplete=false;
+      let last='',prev=0;
+      new MutationObserver(()=>{
+        if (bar.value<prev) window.reset=true;
+        prev=bar.value;
+        if (bar.value===1 && document.querySelector('#counts').textContent.startsWith('0 saved')) window.earlyComplete=true;
+        const action=detail.textContent.split(' · ')[0];
+        if (last!==action||bar.value===1)console.log(detail.textContent,'bar',bar.value);
+        last=action;
+      }).observe(detail,{childList:true,subtree:true});
+    });
+    await page.locator('#start').click();
+    await page.waitForFunction(()=>/Transfer complete|Paused|Some files need attention/.test(document.querySelector('#summary').textContent),null,{timeout:180000});
+    console.log(engine,size,'bytes',chunks,'chunk requests',await page.locator('#counts').textContent(),await page.locator('#list').textContent());
+    assert.equal(await page.locator('#counts').textContent(),'1 saved · 0 skipped · 0 failed');
+    assert.equal(await digest(expected),await digest(file));
+    assert.equal(chunks,Math.ceil(size/(4*1024*1024)));
+    assert.equal(await page.locator('#last').textContent(),'Saved on PC · 2024/08 - August/IMG_4200.MOV');
+    assert.equal(await page.evaluate(()=>window.earlyComplete),false,'reported 100% before the PC confirmed saving');
+    assert.ok(!await page.evaluate(()=>window.reset),'progress moved backwards');
+    console.log('PASS saved video and progress');
+  } finally {
+    if(server.exitCode===null)server.kill();
+    await browser?.close();
+    fs.rmSync(root,{recursive:true,force:true});
+  }
+}
+run().catch(err=>{console.error(err);process.exitCode=1;});

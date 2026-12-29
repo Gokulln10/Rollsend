@@ -146,14 +146,19 @@ func TestPickerThenMultipleVideos(t *testing.T) {
 		}
 		for offset := 0; offset < len(data); offset += chunk {
 			end := min(offset+chunk, len(data))
-			url := fmt.Sprintf("chunk?hash=%s&size=%d&offset=%d", hash, len(data), offset)
-			if result := post(url, data[offset:end]); result.Offset != int64(end) {
+			endpoint := fmt.Sprintf("chunk?hash=%s&size=%d&offset=%d", hash, len(data), offset)
+			if end == len(data) {
+				endpoint += "&name=" + url.QueryEscape(name) + "&zone=UTC"
+			}
+			result := post(endpoint, data[offset:end])
+			if end == len(data) && (result.Status != "saved" || result.Name != "Unknown Date/"+name) {
+				t.Fatalf("final chunk did not publish the video: %#v", result)
+			}
+			if result.Offset != int64(end) {
 				t.Fatal(result)
 			}
 		}
-		if result := post("check", meta); result.Status != "saved" {
-			t.Fatal(result)
-		}
+		// No separate finalization request is needed, even if the phone disconnects.
 		contents, e := os.ReadFile(filepath.Join(chosen, undated, name))
 		if e != nil || !bytes.Equal(contents, data) {
 			t.Fatalf("wrong saved file: %v", e)
