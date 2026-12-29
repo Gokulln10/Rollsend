@@ -29,7 +29,7 @@ func (s *receiver) handler() http.Handler {
 	root, _ := fs.Sub(assets, "web")
 	mux := http.NewServeMux()
 	mux.Handle("GET /", http.FileServerFS(root))
-	for _, p := range []string{"pair", "check", "chunk"} {
+	for _, p := range []string{"pair", "prepare", "check", "chunk"} {
 		mux.HandleFunc("POST /api/"+p, s.api)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

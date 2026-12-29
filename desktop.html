@@ -3,35 +3,88 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Rollsend · Pair</title>
+<title>Rollsend · Incoming transfers</title>
 <style>
 *{box-sizing:border-box}
-body{background:#102e30;color:#f7f6ee;text-align:center;font:16px/1.5 system-ui;margin:4vh auto;max-width:800px;padding:0 18px}
-h1{color:#bcf485;font-size:38px;margin:0 0 20px}
-h2{font-size:23px;margin:28px 0 4px}
-p{margin:6px 0 14px;color:#d5e2dc}
-form{background:#1c4143;border-radius:18px;padding:20px;max-width:690px;margin:auto;text-align:left}
-#active{margin:0 0 14px;overflow-wrap:anywhere;color:white}
-#active strong{display:block;color:#bcf485}
-label{font-size:14px;display:block;color:#bcf485;font-weight:700;margin-bottom:10px}
-.row{display:flex;gap:8px;flex-wrap:wrap}
-input,button{border:0;border-radius:10px;padding:12px;font:inherit}
-input{flex:1 1 255px;min-width:0;color:#102e30}
+body{background:#102e30;color:#f6f9f1;font:16px/1.5 system-ui,sans-serif;margin:0 auto;max-width:1060px;padding:clamp(18px,5vh,54px) 24px}
+h1,h2,p{margin:0}
+header,h1,.line,.row{display:flex;align-items:center;gap:10px}
+header,.line{justify-content:space-between}
+header{margin-bottom:24px}
+h1{letter-spacing:-1.2px;font-size:30px;line-height:1.2}
+svg{color:#bcf485;flex:none}
+#online{color:#bcf485;font-size:14px;font-weight:600;text-align:right}
+#online:before{content:"";display:inline-block;vertical-align:2px;width:8px;height:8px;border-radius:50%;background:currentColor;margin-right:8px}
+#online.offline{color:#ffcf95}
+main{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(305px,1fr);gap:22px;align-items:start}
+section,form{border-radius:22px;background:#1b4042;padding:26px;overflow-wrap:anywhere}
+section+form,#recent{margin-top:20px}
+h2,#active strong{display:block;font-size:19px;letter-spacing:-.3px}
+p,footer,label,small,#history{color:#c0d5d2;font-size:14px}
+#monitor{background:#eef4e9;color:#103635}
+#monitor h2{font-size:15px;letter-spacing:0}
+#monitor p{color:#42625d}
+#stage{color:#226640}
+#monitor.warning #stage,#monitor.warning #activity{color:#954017}
+#filename{font-size:clamp(21px,2.5vw,29px);line-height:1.25;letter-spacing:-.6px;margin:20px 0 14px;font-weight:650}
+#meter{font-variant-numeric:tabular-nums}
+progress{display:block;appearance:none;width:100%;height:12px;border:0;border-radius:9px;overflow:hidden;background:#d2e0d6;color:#16875d;margin-bottom:8px}
+progress::-webkit-progress-bar{background:#d2e0d6}
+progress::-webkit-progress-value{background:currentColor;border-radius:9px}
+progress::-moz-progress-bar{background:currentColor;border-radius:9px}
+#activity{margin-top:12px}
+#meter[hidden]+#activity{margin-top:0}
+#percent{font-weight:700}
+#active strong{color:#f6f9f1;margin-bottom:6px}
+#active span{display:block;color:#bcf485;font-size:16px;font-weight:600;margin-bottom:6px}
+label{display:block;color:#f6f9f1;font-weight:600;margin:18px 0 7px}
+.row{flex-wrap:wrap}
+input,button{border:0;border-radius:10px;padding:11px 13px;font:inherit;font-size:15px}
+input{flex:1 1 175px;min-width:0;color:#102e30}
 button{font-weight:650;background:#bcf485;color:#102e30;cursor:pointer}
 #browse{background:#d6e7e4}
 button:disabled{opacity:.5;cursor:default}
-#status{margin:10px 0 0;font-size:14px;overflow-wrap:anywhere}
-article{display:inline-block;max-width:100%;background:white;color:#102e30;padding:14px;margin:6px 0 14px;border-radius:22px}
-img{display:block;margin:auto;max-width:100%}
-small{display:block;overflow-wrap:anywhere}
-footer{font-size:14px;color:#bdd0cd}
+#status{margin-top:10px}
+#pairing{text-align:center}
+#pairing p{margin:6px 0 18px}
+article{max-width:290px;margin:0 auto 20px}
+img{display:block;border-radius:16px;margin:0 auto 12px;max-width:100%;width:252px;height:auto}
+small{display:block;font-size:12px;user-select:all}
+#history{list-style:none;margin:0;padding:0}
+#history li{padding-top:12px;margin-top:12px;border-top:1px solid #345758}
+#history strong{color:#f6f9f1}
+@media(max-width:860px){
+ input{flex-basis:100%}
+}
+@media(max-width:780px){
+ body{padding:18px 14px;max-width:620px}
+ main{grid-template-columns:minmax(0,1fr)}
+ section,form{padding:20px}
+ h1{font-size:26px}
+}
 </style>
 </head>
 <body>
-<h1>Rollsend</h1>
+<header>
+<h1><svg width="34" height="34" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 4v16m-7-7 7 7 7-7M4 19v5a4 4 0 0 0 4 4h16a4 4 0 0 0 4-4v-5"/></svg>Rollsend</h1>
+{{if .Links}}<span id="online" role="status">Connecting…</span>{{end}}
+</header>
+<main>
+<div>
+{{if .Links}}
+<section id="monitor" aria-label="Transfer progress" data-destination="{{.Version}}">
+<div class="line"><h2>Incoming transfers</h2><strong id="stage" role="status"></strong></div>
+<div id="filename">Waiting for files</div>
+<div id="meter" hidden>
+<progress id="received" aria-label="File data on this PC" max="1" value="0"></progress>
+<div class="line"><span id="bytes"></span><span id="percent"></span></div>
+</div>
+<p id="activity">Scan the QR code and start a transfer on your phone. Progress appears here as files arrive.</p>
+</section>
+{{end}}
 <form id="destination" method="post" action="{{.Key}}/folder">
 {{if .Links}}<p id="active"><strong>Saving photos and videos to</strong><span>{{.Folder}}</span></p>
-<p>New files are sorted by capture date into folders like <b>2025\03 - March</b>. Files without a date go to <b>Unknown Date</b>.</p>{{end}}
+<p>Files are sorted by year and month. Files without a capture date go to <b>Unknown Date</b>.</p>{{end}}
 <label for="folder">Change destination</label>
 <div class="row">
 <input id="folder" name="folder" value="{{.Folder}}" required spellcheck="false" autocomplete="off">
@@ -41,13 +94,18 @@ footer{font-size:14px;color:#bdd0cd}
 <p role="status" id="status">{{if .Warning}}{{.Warning}}{{else}}Changing folders pauses any transfer in progress.{{end}}</p>
 </form>
 {{if .Links}}
+<section id="recent" hidden><h2>Recent files</h2><ul id="history"></ul></section>
+{{end}}
+</div>
+{{if .Links}}
 <section id="pairing">
-<h2>Scan with your phone camera</h2>
-<p>Connect to the same trusted home network and keep the receiver running.</p>
+<h2>Pair your phone</h2>
+<p>Connect to the same home network and scan with your phone camera.</p>
 {{range $i,$url:=.Links}}<article><img width="260" src="{{$.Key}}/{{$i}}" alt="Pairing QR"><small>{{$url}}</small></article>{{end}}
-<footer>Anyone with the link can upload until you stop the receiver.<br>Transfers use unencrypted HTTP. Close the console to stop.</footer>
+<footer>Keep the console open during transfers. Anyone with the link can upload until you close it. Transfers use unencrypted HTTP. Use a trusted network.</footer>
 </section>
 {{end}}
+</main>
 <script>
 const form = document.querySelector('form');
 const folder = document.querySelector('#folder');
@@ -89,6 +147,100 @@ form.onsubmit = event => {
   event.preventDefault();
   activate('/folder',new URLSearchParams({folder:folder.value}));
 };
+
+const el = id => document.getElementById(id);
+const waitSeconds = 12;
+const labels = {
+  preparing:'Preparing on phone', checking:'Checking for a copy', verifying:'Verifying on PC',
+  saved:'Saved', duplicate:'Already on PC', corrupt:'Verification failed',
+  failed:'Could not save', unavailable:'Folder unavailable'
+};
+function stage(file) {
+  if (file.Status === 'preparing' && file.IdleSeconds >= 60) return 'Waiting for phone';
+  if (file.Status !== 'upload') return labels[file.Status];
+  if (file.IdleSeconds >= waitSeconds) return 'Waiting for data';
+  return file.Received ? 'Receiving' : 'Starting upload';
+}
+function size(n) {
+  if (n < 1000) return n+' B';
+  if (n < 1e6) return (n/1000).toFixed(1)+' KB';
+  return (n/1e6).toFixed(1)+' MB';
+}
+function description(file) {
+  const seconds = file.IdleSeconds;
+  switch (file.Status) {
+    case 'preparing':
+      if (seconds >= 60) return 'No file data received yet. Check whether the phone is still preparing this file.';
+      return 'The phone is reading this file. No file data received yet.';
+    case 'checking': return 'Checking this folder for a saved copy or an incomplete transfer.';
+    case 'upload':
+      if (seconds >= waitSeconds) return 'No new data for '+seconds+' seconds. Check the phone and Wi-Fi, then resume if paused.';
+      if (!file.Received) return 'Waiting for the first piece from your phone.';
+      return seconds < 2 ? 'Last write just now.' : 'Last write '+seconds+' seconds ago.';
+    case 'verifying': return 'All bytes received. Checking the file before saving it.';
+    case 'saved': return 'Saved in '+file.Path;
+    case 'duplicate': return 'Existing copy in '+file.Path;
+    case 'corrupt': return 'The file did not match the original. Retry it on your phone.';
+    case 'failed': return 'Check free space and folder permissions, then resume on your phone.';
+    case 'unavailable': return 'Check that the selected drive is connected, then resume on your phone.';
+  }
+}
+function render([file, ...recent]) {
+  if (!file) return;
+  const {Status, Size, Received} = file;
+  const stalled = Status === 'upload' && file.IdleSeconds >= waitSeconds;
+  el('monitor').classList.toggle('warning', stalled || ['corrupt','failed','unavailable'].includes(Status));
+  if (el('stage').textContent !== stage(file)) el('stage').textContent = stage(file);
+  el('filename').textContent = file.Name || 'Incoming file';
+  el('activity').textContent = description(file);
+  el('meter').hidden = !['preparing','upload','verifying','saved'].includes(Status);
+  el('received').max = Size;
+  el('received').value = Received;
+  el('bytes').textContent = size(Received)+' of '+size(Size)+(Status === 'preparing' ? ' received' : ' on disk');
+  el('bytes').title = Received.toLocaleString()+' of '+Size.toLocaleString()+' bytes';
+  el('percent').textContent = Received === Size && Status !== 'saved' ? '' : Math.floor(1000*Received/Size)/10+'%';
+  el('recent').hidden = !recent.length;
+  el('history').replaceChildren(...recent.map(item => {
+    const row = document.createElement('li');
+    const title = document.createElement('strong');
+    title.textContent = stage(item)+' · ';
+    row.append(title, item.Path || item.Name || 'Incoming file');
+    if (item.Status === 'upload') row.append(' · '+size(item.Received)+' of '+size(item.Size));
+    return row;
+  }));
+}
+// Preserve selections when copying a saved path between refreshes.
+let previous = '';
+async function refresh() {
+  const online = el('online');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await fetch(location.pathname+'/progress',{cache:'no-store',signal:controller.signal});
+    if (!res.ok) throw new Error();
+    // A different PC tab may have selected another backup folder.
+    if (res.headers.get('X-Rollsend-Destination') !== el('monitor').dataset.destination) {
+      if (!folder.disabled) location.replace(location.pathname);
+      return;
+    }
+    const snapshot = await res.text();
+    if (snapshot !== previous) {
+      render(JSON.parse(snapshot));
+      previous = snapshot;
+    }
+    if (online.textContent !== 'Receiver online') online.textContent = 'Receiver online';
+    online.classList.remove('offline');
+  } catch {
+    if (!online.classList.contains('offline')) {
+      online.classList.add('offline');
+      online.textContent = 'Receiver offline · progress paused';
+    }
+  } finally {
+    clearTimeout(timer);
+    setTimeout(refresh, 750);
+  }
+}
+if (pairing) refresh();
 </script>
 </body>
 </html>

@@ -23,6 +23,17 @@ Run `.\Update-and-Run.bat --download-only` to update without launching. Updates 
 5. Tap **Select photos & videos**, choose a small test batch, then tap **Start transfer**. Keep the browser in front, the phone unlocked and the PC awake. Check that a photo and a video open on the PC before sending a large batch.
 6. Open the selected folder in File Explorer to see your files. The phone shows the confirmed path within that folder. For a batch, expand **File locations on PC**. The console lists full paths for saved files and duplicates. Close the console or press Ctrl+C to stop accepting uploads and invalidate the QR link.
 
+## Watch a video arrive on the PC
+
+Leave the PC pairing page open and look under **Incoming transfers**. You can refresh the page during a transfer.
+
+- **Preparing on phone** means the phone is reading a large file to calculate its checksum. The PC can still show 0% while the phone's progress bar advances.
+- **Receiving** shows the filename, the amount on disk and the percentage of the file on this PC. Rollsend counts each 4 MiB piece after writing it to disk and includes bytes from a resumed transfer. Hover over the amounts to see exact byte counts.
+- **Waiting for data** appears after 12 seconds without a new piece during upload. Check that the phone is unlocked, Rollsend is in the foreground and Wi-Fi is connected. Tap **Resume** on the phone if paused.
+- **Verifying on PC** means all bytes have arrived. Wait for **Saved** and the path inside your selected folder. **Already on PC** shows the location of a verified existing copy.
+
+The page shows the latest file and up to five recent ones. This view is private to the PC and clears when you change folders or restart Rollsend. Incomplete files remain available to resume in their original destination.
+
 ## Automatic year and month folders
 
 New photos and videos go into subfolders of the location you choose. For example, a photo from March 2025 goes to `D:\Phone Backup\2025\03 - March\IMG_1234.HEIC`. Rollsend never moves files from older backups. It still recognizes their existing duplicate records.

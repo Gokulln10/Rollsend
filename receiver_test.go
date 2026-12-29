@@ -6,11 +6,91 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func desktopProgress(t *testing.T, desk http.Handler) []transfer {
+	t.Helper()
+	w := httptest.NewRecorder()
+	desk.ServeHTTP(w, httptest.NewRequest("GET", "/pc/progress", nil))
+	var files []transfer
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &files) != nil {
+		t.Fatalf("progress: %d %s", w.Code, w.Body)
+	}
+	return files
+}
+
+func TestPrivateProgress(t *testing.T) {
+	s := receiver{token: token()}
+	if err := s.setFolder(t.TempDir(), ""); err != nil {
+		t.Fatal(err)
+	}
+	h := s.handler()
+	desk := s.desktop("/pc", nil, "", s.folder, "", nil)
+	for _, tc := range []struct {
+		handler http.Handler
+		path    string
+	}{{h, "/pc/progress"}, {h, "/api/progress"}, {desk, "/progress"}} {
+		w := httptest.NewRecorder()
+		tc.handler.ServeHTTP(w, httptest.NewRequest("GET", tc.path, nil))
+		if w.Code != 404 {
+			t.Fatalf("progress exposed at %s: %d", tc.path, w.Code)
+		}
+	}
+	const size = chunk + 1
+	const name = "test.mov"
+	hash := fmt.Sprintf("%x", sha256.Sum256(make([]byte, size)))
+	notice, _ := json.Marshal(media{Name: name, Size: size})
+	meta, _ := json.Marshal(media{Name: name, Size: size, Hash: hash})
+	post := func(endpoint, auth, dest string, data []byte, status int) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/"+endpoint, bytes.NewReader(data))
+		req.Header.Set("Authorization", "Bearer "+auth)
+		req.Header.Set("X-Rollsend-Destination", dest)
+		req.Header.Set("X-Rollsend-Transfer", "video")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("%s: %d %s", endpoint, w.Code, w.Body)
+		}
+	}
+	expect := func(status string, n int64) {
+		t.Helper()
+		files := desktopProgress(t, desk)
+		if len(files) != 1 || files[0].Name != name || files[0].Status != status || files[0].Received != n || files[0].Size != size || files[0].Path != "" {
+			t.Fatalf("want %s at %d bytes, got %+v", status, n, files)
+		}
+	}
+	post("prepare", "bad", s.version, notice, 401)
+	post("prepare", s.token, "old", notice, 412)
+	if len(desktopProgress(t, desk)) != 0 {
+		t.Fatal("invalid notice affected progress")
+	}
+	post("prepare", s.token, s.version, notice, 204)
+	expect("preparing", 0)
+	post("check", s.token, s.version, meta, 200)
+	expect("upload", 0)
+	path := fmt.Sprintf("chunk?hash=%s&size=%d&offset=", hash, size)
+	post(path+"0", s.token, s.version, []byte("short"), 422)
+	expect("upload", 0)
+	post(path+"0", s.token, s.version, make([]byte, chunk), 200)
+	post("prepare", s.token, s.version, notice, 204) // A late notification cannot rewind the meter.
+	expect("upload", chunk)
+	post("check", s.token, s.version, meta, 200)
+	expect("upload", chunk)
+	post(fmt.Sprintf("%s%d&name=%s", path, chunk, name), s.token, s.version, []byte{1}, 200)
+	expect("corrupt", 0)
+	if err := s.setFolder(t.TempDir(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(desktopProgress(t, desk)) != 0 {
+		t.Fatal("history followed the user into another folder")
+	}
+}
 
 func TestValidation(t *testing.T) {
 	dir := t.TempDir()
@@ -77,6 +157,12 @@ func TestLargeVideoTransfer(t *testing.T) {
 	hash := fmt.Sprintf("%x", sum.Sum(nil))
 	const name = "VID_20230825_081000.mp4"
 	const relative = "2023/08 - August/" + name
+	desk := s.desktop("/pc", nil, "", dir, "", nil)
+	meta, _ := json.Marshal(media{Name: name, Size: size, Hash: hash})
+	start := httptest.NewRequest("POST", "/api/check", bytes.NewReader(meta))
+	start.Header.Set("Authorization", "Bearer "+s.token)
+	start.Header.Set("X-Rollsend-Destination", s.version)
+	h.ServeHTTP(httptest.NewRecorder(), start)
 	for pos := 0; pos < size; pos += chunk {
 		block[0] = byte(pos / chunk)
 		n := min(chunk, size-pos)
@@ -95,6 +181,10 @@ func TestLargeVideoTransfer(t *testing.T) {
 		}
 		if pos+n == size && (result.Status != "saved" || result.Name != relative) {
 			t.Fatal(result)
+		}
+		files := desktopProgress(t, desk)
+		if len(files) != 1 || files[0].Name != name || files[0].Received != int64(pos+n) || files[0].Size != size || files[0].Status != result.Status || files[0].Path != result.Name {
+			t.Fatalf("PC progress after %d bytes: %+v", pos+n, files)
 		}
 	}
 	file, err := os.Open(filepath.Join(dir, filepath.FromSlash(relative)))

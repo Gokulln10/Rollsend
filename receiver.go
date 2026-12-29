@@ -25,6 +25,7 @@ var format = regexp.MustCompile("(?i)^[.](jpe?g|jfif|png|gif|webp|avif|heic|heif
 type receiver struct {
 	folder, token, version string
 	mu                     sync.Mutex
+	progress               transferLog
 }
 type media struct {
 	Name, Hash, TimeZone string
@@ -81,7 +82,8 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 	var data []byte
 	var offset int64
 	var finalize bool
-	if r.URL.Path == "/api/check" {
+	preparing := r.URL.Path == "/api/prepare"
+	if preparing || r.URL.Path == "/api/check" {
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&m) != nil {
 			fail(400, "Invalid file information")
 			return
@@ -111,13 +113,23 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 			m.Name, m.TimeZone = q.Get("name"), q.Get("zone")
 		}
 	}
-	if (r.URL.Path == "/api/check" || finalize) && (len(m.Name) > 180 || !safe(m.Name)) {
+	if (preparing || r.URL.Path == "/api/check" || finalize) && (len(m.Name) > 180 || !safe(m.Name)) {
 		fail(400, "Unsupported file type or filename. Try a shorter, Windows-compatible name.")
 		return
 	}
-	if !digest.MatchString(m.Hash) || m.Size <= 0 || m.Size > 1<<40 {
+	if (!preparing && !digest.MatchString(m.Hash)) || m.Size <= 0 || m.Size > 1<<40 {
 		fail(400, "Invalid hash or file size")
 		return
+	}
+	// The sender can identify a transfer before its checksum is available.
+	// This identifier is for display only, never for storage or deduplication.
+	key := r.Header.Get("X-Rollsend-Transfer")
+	if len(key) > 48 || (preparing && key == "") {
+		fail(400, "Invalid transfer identifier")
+		return
+	}
+	if key == "" {
+		key = m.Hash
 	}
 	if r.URL.Path == "/api/chunk" {
 		var err error
@@ -133,8 +145,17 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 		fail(412, "The PC save folder changed. Resume to send remaining files to the new folder.")
 		return
 	}
+	if preparing {
+		s.progress.update(key, m, reply{Status: "preparing"})
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if data == nil {
+		s.progress.update(key, m, reply{Status: "checking"})
+	}
 	root, err := os.OpenRoot(s.folder)
 	if err != nil {
+		s.progress.update(key, m, reply{Status: "unavailable"})
 		fmt.Printf("Cannot open destination: %v\n", err)
 		fail(507, "The selected folder is unavailable. Check the drive on the PC.")
 		return
@@ -170,13 +191,18 @@ func (s *receiver) api(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err == nil && (data == nil || finalize) {
+		if finalize {
+			s.progress.update(key, m, reply{Status: "verifying", Offset: out.Offset})
+		}
 		out, err = check(root, m, part)
 	}
 	if err != nil {
+		s.progress.update(key, m, reply{Status: "failed"})
 		fmt.Printf("Transfer failed in %s: %v\n", s.folder, err)
 		fail(507, "Check free space and folder permissions on the PC.")
 		return
 	}
+	s.progress.update(key, m, out)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(out)
 }

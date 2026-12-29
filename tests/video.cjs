@@ -56,6 +56,7 @@ async function run(){
     server.stdout.on('data',s=>console.log(s.toString().trim()));
     browser=engine==='webkit'?await webkit.launch():await chromium.launch({channel:'chrome'});
     const desk=await browser.newPage();
+    desk.on('pageerror',e=>console.error(e));
     await desk.goto(first.toString().match(/http:\S+/)[0]);
     const page=await browser.newPage({isMobile:true,hasTouch:true,viewport:{width:390,height:844}});
     page.on('pageerror',e=>console.error(e));
@@ -78,7 +79,30 @@ async function run(){
         last=action;
       }).observe(detail,{childList:true,subtree:true});
     });
+    // Let the desktop poll between stages even on a fast loopback connection.
+    const hold=async pattern=>{
+      let release;
+      const gate=new Promise(resolve=>{release=resolve;});
+      await page.route(pattern,async route=>{
+        await gate;
+        await route.continue();
+      },{times:1});
+      return release;
+    };
+    const multiple=size>4194304;
+    const releaseCheck=multiple && await hold('**/api/check');
+    const releaseChunk=multiple && await hold(/\/api\/chunk\?.*offset=4194304(&|$)/);
     await page.locator('#start').click();
+    if (multiple) {
+      await desk.getByText('Preparing on phone',{exact:true}).waitFor({timeout:15000});
+      assert.equal(await desk.locator('#percent').textContent(),'0%');
+      assert.equal(await desk.locator('#filename').textContent(),path.basename(file));
+      releaseCheck();
+      await desk.getByText('Receiving',{exact:true}).waitFor({timeout:180000});
+      assert.deepEqual(await desk.locator('#received').evaluate(bar=>[bar.value,bar.max]),[4194304,size]);
+      assert.equal(fs.existsSync(expected),false);
+      releaseChunk();
+    }
     await page.waitForFunction(()=>/Transfer complete|Paused|Some files need attention/.test(document.querySelector('#summary').textContent),null,{timeout:180000});
     console.log(engine,size,'bytes',chunks,'chunk requests',await page.locator('#counts').textContent(),await page.locator('#list').textContent());
     assert.equal(await page.locator('#counts').textContent(),'1 saved · 0 skipped · 0 failed');
@@ -87,6 +111,10 @@ async function run(){
     assert.equal(await page.locator('#last').textContent(),'Saved on PC · 2024/08 - August/IMG_4200.MOV');
     assert.equal(await page.evaluate(()=>window.earlyComplete),false,'reported 100% before the PC confirmed saving');
     assert.ok(!await page.evaluate(()=>window.reset),'progress moved backwards');
+    await desk.getByText('Saved',{exact:true}).waitFor({timeout:5000});
+    assert.equal(await desk.locator('#percent').textContent(),'100%');
+    assert.equal(await desk.locator('#activity').textContent(),'Saved in 2024/08 - August/IMG_4200.MOV');
+    assert.equal(await desk.locator('#received').evaluate(bar=>bar.value),size);
     console.log('PASS saved video and progress');
   } finally {
     if(server.exitCode===null)server.kill();

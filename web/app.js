@@ -12,13 +12,13 @@ const size = n => n >= 1e9 ? (n / 1e9).toFixed(2)+' GB' : (n / 1e6).toFixed(1)+'
 const prepared = new WeakMap();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function post(path, body) {
+async function post(path, body, transfer) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 180000);
   try {
-    const res = await fetch('/api/'+path, {
-      method:'POST', headers:{Authorization:'Bearer '+token,'X-Rollsend-Destination':destination}, body, signal:controller.signal
-    });
+    const headers = {Authorization:'Bearer '+token,'X-Rollsend-Destination':destination};
+    if (transfer) headers['X-Rollsend-Transfer'] = transfer;
+    const res = await fetch('/api/'+path, {method:'POST', headers, body, signal:controller.signal});
     if (!res.ok) throw Object.assign(new Error(await res.text()), {code:res.status});
     return res.status === 204 ? null : await res.json();
   } finally { clearTimeout(timeout); }
@@ -97,10 +97,20 @@ async function send(file) {
   if (!file.size) throw new Error('Empty file');
   // Preparation and transmission each process the whole file. Keep one
   // progress bar across both passes and reserve completion for a PC receipt.
-  let id = prepared.get(file);
-  if (!id) {
+  let info = prepared.get(file);
+  if (!info) {
+    info = {transfer:crypto.getRandomValues(new Uint32Array(4)).join('-')};
+    prepared.set(file,info);
+  }
+  const {transfer} = info;
+  if (!info.hash) {
     bar.value = 0;
     detail.textContent = 'Preparing '+total+' on your phone…';
+    // Help the PC explain the wait for large videos. Uploads never depend
+    // on this optional notice or count it as received file data.
+    if (file.size > chunkSize) {
+      post('prepare',JSON.stringify({Name:file.name,Size:file.size}),transfer).catch(()=>{});
+    }
     const hash = sha256.create();
     for (let pos=0; pos<file.size; pos+=chunkSize) {
       if (paused) return;
@@ -110,14 +120,14 @@ async function send(file) {
       bar.value = 0.5 * read / file.size;
       detail.textContent = 'Preparing on phone · '+size(read)+' of '+total+' read';
     }
-    id = hash.hex();
-    prepared.set(file,id);
+    info.hash = hash.hex();
   }
+  const id = info.hash;
   const meta = JSON.stringify({Name:file.name,Size:file.size,Hash:id,TimeZone:phoneZone});
   detail.textContent = 'Checking for a copy on your PC…';
   for (let attempt=0; !paused; attempt++) {
     try {
-      let result = await post('check',meta);
+      let result = await post('check',meta,transfer);
       while (result.Status === 'upload' && result.Offset < file.size) {
         if (paused) return;
         const pos = result.Offset;
@@ -132,9 +142,9 @@ async function send(file) {
           params.set('zone',phoneZone || '');
           detail.textContent = 'Finishing upload and verifying on PC…';
         }
-        result = await post('chunk?'+params,bytes);
+        result = await post('chunk?'+params,bytes,transfer);
         // Older receivers require a separate request to finish the file.
-        if (last && result.Status==='upload') result = await post('check',meta);
+        if (last && result.Status==='upload') result = await post('check',meta,transfer);
       }
       if (result.Status === 'saved' || result.Status === 'duplicate') {
         recordLocation(result);

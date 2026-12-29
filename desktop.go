@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"log"
@@ -74,6 +75,7 @@ func (s *receiver) setFolder(dir, prefs string) error {
 	}
 	if s.folder != dir {
 		s.folder, s.version = dir, token()
+		s.progress.reset(s.version)
 		log.Printf("Active save folder: %s", dir)
 	}
 	return nil
@@ -110,9 +112,16 @@ type folderPicker func(context.Context, string) (string, error)
 func (s *receiver) desktop(key string, urls []string, prefs, initial, warning string, pick folderPicker) http.Handler {
 	mux := http.NewServeMux()
 	page := template.Must(template.New("desktop").Parse(desktopHTML))
+	mux.HandleFunc("GET "+key+"/progress", func(w http.ResponseWriter, r *http.Request) {
+		files, version := s.progress.snapshot()
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Rollsend-Destination", version)
+		json.NewEncoder(w).Encode(files)
+	})
 	mux.HandleFunc("GET "+key, func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
-		dir := s.folder
+		dir, version := s.folder, s.version
 		s.mu.Unlock()
 		links := urls
 		message := ""
@@ -125,10 +134,10 @@ func (s *receiver) desktop(key string, urls []string, prefs, initial, warning st
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Frame-Options", "DENY")
 		page.Execute(w, struct {
-			Links                []string
-			Folder, Key, Warning string
-			Windows              bool
-		}{links, dir, key, message, pick != nil})
+			Links                         []string
+			Folder, Key, Warning, Version string
+			Windows                       bool
+		}{links, dir, key, message, version, pick != nil})
 	})
 	for i, url := range urls {
 		png, e := qrcode.Encode(url, qrcode.Medium, 520)

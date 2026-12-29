@@ -30,6 +30,8 @@ async function main(){
  page.on('pageerror',e=>console.error(e));
  page.setDefaultTimeout(10000);
  const desk=await browser.newPage();
+ desk.on('pageerror',e=>console.error(e));
+ const stage=label=>desk.locator('#stage').filter({hasText:label}).waitFor({timeout:5000});
  const changeFolder=async dir=>{
   await desk.locator('#folder').fill(dir);
   assert.equal(await desk.locator('img').isVisible(),false);
@@ -41,6 +43,8 @@ async function main(){
  await connect(page,desk);
  const old=await desk.locator('#folder').inputValue();
  assert.ok(old.startsWith(home));
+ const otherTab=await browser.newPage();
+ await otherTab.goto(desk.url());
  await desk.locator('#folder').fill(path.join(home,'missing'));
  await desk.locator('#save').click();
  await desk.getByText(/save location has not changed/).waitFor();
@@ -70,6 +74,8 @@ async function main(){
  },{times:1});
  await choose([{name:'sample.jpg',mimeType:'image/jpeg',buffer:Buffer.from('photo')}]);
  await page.getByText('Paused',{exact:true}).waitFor();
+ await otherTab.locator('#active span').filter({hasText:folder}).waitFor({timeout:6000});
+ await otherTab.close();
  assert.equal(fs.existsSync(path.join(old,'Unknown Date','sample.jpg')),false);
  assert.equal(fs.existsSync(path.join(folder,'Unknown Date','sample.jpg')),false);
  await page.locator('#start').click();
@@ -91,7 +97,15 @@ async function main(){
  await choose([video]);
  await page.waitForFunction(()=>document.querySelector('#detail').textContent.includes('Reconnecting'));
  await page.reload();
+ await stage('Receiving');
+ assert.equal(await desk.locator('#filename').textContent(),video.name);
+ assert.equal(await desk.locator('#percent').textContent(),'80%');
+ assert.equal(await desk.locator('#received').evaluate(bar=>bar.value),4194304);
+ await desk.getByText('Waiting for data',{exact:true}).waitFor({timeout:16000});
+ assert.match(await desk.locator('#activity').textContent(),/No new data/);
+ assert.equal(await desk.locator('#percent').textContent(),'80%');
  await stop();
+ await desk.getByText(/Receiver offline/).waitFor({timeout:5000});
  await connect(page,desk);
  assert.equal(await desk.locator('#folder').inputValue(),folder);
  await choose([video,{...video,name:'renamed.mov'},{...video,buffer:other}]);
@@ -105,6 +119,9 @@ async function main(){
  assert.deepEqual(fs.readdirSync(path.join(old,'.rollsend')),[]);
  assert.match(await page.locator('#last').textContent(),/2021\/07 - July\/clip \(1\).mov/);
  assert.equal(await page.locator('#paths li').count(),3);
+ await desk.locator('#activity').filter({hasText:'clip (1).mov'}).waitFor({timeout:5000});
+ assert.match(await desk.locator('#history').textContent(),/Already on PC · 2021\/07 - July\/clip.mov/);
+ console.log('PASS PC progress, interruption warning, receiver offline, duplicate and final paths');
 
  // Lose the PC response to the final chunk. The file must already be visible
  // on disk without waiting for another check from the browser.
@@ -143,6 +160,8 @@ async function main(){
  assert.equal(sends,2);
  assert.equal(fs.existsSync(path.join(month,broken.name)),false);
  assert.equal(await page.locator('#errors li').isVisible(),true);
+ await stage('Verification failed');
+ assert.equal(await desk.locator('#meter').isVisible(),false);
  await page.locator('#start').click();
  await page.getByText('Transfer complete').waitFor();
  assert.ok(fs.readFileSync(path.join(month,broken.name)).equals(broken.buffer));
